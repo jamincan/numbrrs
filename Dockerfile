@@ -1,7 +1,7 @@
 # Pinned by digest so a rebuild gets the same base until the pin is moved on
 # purpose (Dependabot proposes the move). The digest is the multi-arch index's,
 # not one platform's. Named once here so every stage shares the one pin.
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS runtime
+FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS runtime
 WORKDIR /app
 
 FROM runtime AS base
