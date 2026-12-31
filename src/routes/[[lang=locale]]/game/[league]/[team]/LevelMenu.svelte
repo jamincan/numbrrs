@@ -131,8 +131,10 @@
 		aria-expanded={open}
 		aria-controls={open ? `${uid}-menu` : undefined}
 		aria-describedby={hint && !open ? `${uid}-hint` : undefined}
-		class="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 p-1 text-gray-400 transition-colors hover:text-white sm:pr-2"
-		class:text-white={open}
+		class={[
+			'flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 p-1 text-gray-400 transition-colors hover:text-white sm:pr-2',
+			open && 'text-white'
+		]}
 	>
 		<!-- Lucide "gauge" (ISC), inlined like the GitHub mark in the nav. -->
 		<svg
@@ -232,7 +234,7 @@
 			class="absolute right-0 z-50 mt-2 w-max max-w-[calc(100vw-1rem)] rounded-lg border border-white/10 bg-gray-900 py-1 shadow-2xl"
 		>
 			{#each levels as level (level.key)}
-				{@const active = value === level.key}
+				{const active = $derived(value === level.key)}
 				<!-- Out of the tab order: within a menu the arrow keys do the moving,
 				     and Tab leaves it.
 

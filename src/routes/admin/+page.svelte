@@ -244,8 +244,8 @@
 							</thead>
 							<tbody>
 								{#each stats.served.periods as period (period.label)}
-									{@const total = period.edgeViews + period.originViews}
-									{@const percent = share(period.edgeViews, total)}
+									{const total = $derived(period.edgeViews + period.originViews)}
+									{const percent = $derived(share(period.edgeViews, total))}
 									<tr class="border-t border-white/5">
 										<th scope="row" class="py-2 pr-3 text-left font-normal whitespace-nowrap">
 											{period.label}
@@ -346,7 +346,7 @@
 						{#if rows.length === 0}
 							<p class="mt-4 text-sm text-gray-500">{empty}</p>
 						{:else}
-							{@const max = Math.max(...rows.map((r) => r.views))}
+							{const max = $derived(Math.max(...rows.map((r) => r.views)))}
 							<ul class="mt-4 space-y-2">
 								{#each rows as row (row.key)}
 									<li class="grid grid-cols-[1fr_auto] items-center gap-3 text-sm">
@@ -450,7 +450,7 @@
 								so does opening a stale team. This forces every league now.
 							</p>
 						</div>
-						<form method="POST" action="?/resync" use:enhance>
+						<form method="POST" action="?/resync" {@attach enhance()}>
 							<button
 								type="submit"
 								disabled={sync.running}

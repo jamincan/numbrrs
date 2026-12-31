@@ -81,7 +81,7 @@
 			</mask>
 			<g mask="url(#{uid}-cuts)">
 				{#each shapes as shape (shape.d)}
-					{@const colour = shape.tone ? TONES[shape.tone] : 'currentColor'}
+					{const colour = $derived(shape.tone ? TONES[shape.tone] : 'currentColor')}
 					{#if shape.thick}
 						<path d={shape.d} fill="none" stroke={colour} stroke-width={shape.thick} />
 					{:else}

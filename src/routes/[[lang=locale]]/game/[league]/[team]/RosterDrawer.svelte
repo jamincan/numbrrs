@@ -112,11 +112,12 @@
 	     drawer on a tablet. -->
 	<ul class="grid grid-cols-1 gap-1.5 @min-[20rem]:grid-cols-2 @min-[30rem]:grid-cols-3">
 		{#each group as player (player.id)}
-			{@const selectable = game.current?.optionIds.includes(player.id) ?? false}
+			{const selectable = $derived(game.current?.optionIds.includes(player.id) ?? false)}
 			<!-- A player with no number has nothing to give away, so is marked as
 			     done at every level. -->
-			{@const revealed =
-				game.identified.includes(player.id) && (!closed || player.sweaterNumber == null)}
+			{const revealed = $derived(
+				game.identified.includes(player.id) && (!closed || player.sweaterNumber == null)
+			)}
 			<!-- An answer first, whatever else is known about the player: while
 			     Learn is introducing a roster, players already learned are still
 			     offered, and one shown with their number beside them would be an
@@ -164,7 +165,7 @@
      order. A position with none of them on the card is left out altogether: a
      heading over nothing says only that the answer is not there. -->
 {#snippet answerGroup(heading: string, group: Player[])}
-	{@const offered = group.filter((player) => game.current?.optionIds.includes(player.id))}
+	{const offered = $derived(group.filter((player) => game.current?.optionIds.includes(player.id)))}
 	{#if offered.length > 0}
 		<div>
 			<h2

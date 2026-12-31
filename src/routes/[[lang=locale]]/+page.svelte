@@ -131,7 +131,7 @@
 				data-trophies
 			>
 				{#each trophies as trophy (trophy)}
-					{@const tip = i18n.m.trophies.tip(trophy, records.season)}
+					{const tip = $derived(i18n.m.trophies.tip(trophy, records.season))}
 					<li class="flex">
 						<Trophy {trophy} label={tip} {tip} class="h-12 text-gray-300 sm:h-23" />
 					</li>
@@ -158,7 +158,7 @@
 				data-sveltekit-preload-data="false"
 			>
 				{#each LEAGUES as option (option.id)}
-					{@const gold = golds(option.id)}
+					{const gold = $derived(golds(option.id))}
 					<a
 						href="{home}?{LEAGUE_PARAM}={option.id}"
 						aria-current={league === option.id ? 'page' : undefined}
@@ -210,11 +210,13 @@
 				data-sveltekit-preload-data="tap"
 			>
 				{#each leagueTeams as team (team.id)}
-					{@const colors = getTeamColors(team.league, team.abbreviation)}
-					{@const logo = teamLogo(team.league, team.abbreviation, team.logoUrl)}
-					{@const name = teamName(i18n.locale, team)}
-					{@const medal = records.loaded ? records.medal(team.id) : null}
-					{@const fresh = records.loaded ? records.newCount(team.id, marks[team.id] ?? '') : 0}
+					{const colors = $derived(getTeamColors(team.league, team.abbreviation))}
+					{const logo = $derived(teamLogo(team.league, team.abbreviation, team.logoUrl))}
+					{const name = $derived(teamName(i18n.locale, team))}
+					{const medal = $derived(records.loaded ? records.medal(team.id) : null)}
+					{const fresh = $derived(
+						records.loaded ? records.newCount(team.id, marks[team.id] ?? '') : 0
+					)}
 					<a
 						href={resolve('/[[lang=locale]]/game/[league]/[team]', {
 							lang: i18n.lang,

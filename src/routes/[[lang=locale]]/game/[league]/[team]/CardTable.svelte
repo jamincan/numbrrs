@@ -162,7 +162,7 @@
 				     the page has hydrated. Only backs — which card comes up first is
 				     decided in the browser, per visitor. The top one sits where the
 				     drawn card is about to land, so nothing moves when it does. -->
-				{@const backs = Math.min(game.guessableCount, 4)}
+				{const backs = $derived(Math.min(game.guessableCount, 4))}
 				{#each { length: backs }, i}
 					<div
 						class="absolute inset-0"
@@ -173,7 +173,7 @@
 					</div>
 				{/each}
 			{:else if game.current}
-				{@const backs = Math.min(game.deck.length, 3)}
+				{const backs = $derived(Math.min(game.deck.length, 3))}
 				{#each { length: backs }, i}
 					<div
 						class="absolute inset-0"
@@ -306,7 +306,7 @@
 			class="flex h-1.5 w-full items-center gap-px"
 		>
 			{#each { length: game.guessableCount }, i}
-				{@const outcome = game.outcomes[i]}
+				{const outcome = $derived(game.outcomes[i])}
 				<span
 					class="flex-1 rounded-full {outcome === undefined
 						? 'h-full bg-white/10'
