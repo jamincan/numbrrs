@@ -35,5 +35,14 @@ allowBuilds:
 # the loader gets the esbuild drizzle-kit already uses itself. Checked with
 # `drizzle-kit check` and `drizzle-kit generate`. Drop this once drizzle-kit 1.0,
 # which no longer depends on @esbuild-kit, is stable.
+#
+# miniflare (inside wrangler) pins ws to an exact version, and as of wrangler
+# 4.177 that is 8.23.1, short of the DoS fixes in 8.23.2 and 8.23.4
+# (GHSA advisories on WebSocket frame parsing and decompression). ws is only
+# used by `wrangler dev`'s local server, never by a deploy or by the app, but
+# the advisories sit in every audit and Dependabot alert. A patch release in the
+# same series, so the override is safe. Checked with `wrangler deploy --dry-run`.
+# Drop it once miniflare pins 8.23.4 or later (`pnpm why ws`).
 overrides:
   '@esbuild-kit/core-utils>esbuild': 0.25.12
+  'miniflare>ws': 8.23.4
