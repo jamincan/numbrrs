@@ -31,6 +31,8 @@ async function load(webhook: string): Promise<void> {
 		ADMIN_TOKEN: undefined,
 		ADMIN_DIRECT: false,
 		EDGE_TOKEN: undefined,
+		CLOUDFLARE_PURGE_TOKEN: undefined,
+		CLOUDFLARE_ZONE_ID: undefined,
 		DATABASE_URL: ':memory:'
 	}));
 	db = await import('./db');

@@ -27,10 +27,12 @@ import { afterEach, beforeEach, vi } from 'vitest';
  *         ADMIN_TOKEN: undefined,
  *         ADMIN_DIRECT: false,
  *         EDGE_TOKEN: undefined,
+ *         CLOUDFLARE_PURGE_TOKEN: undefined,
+ *         CLOUDFLARE_ZONE_ID: undefined,
  *         DATABASE_URL: ':memory:'
  *     }));
  *
- * List all five: a mock is the whole module, and reading an export it lacks is
+ * List all seven: a mock is the whole module, and reading an export it lacks is
  * an error rather than a fall-through to this one. To change a value between
  * tests, have the factory return getters over a `vi.hoisted` object (see
  * hooks.server.test.ts). Never reach for `vi.importActual` on this module —
@@ -45,6 +47,8 @@ vi.mock(
 			ADMIN_TOKEN: undefined,
 			ADMIN_DIRECT: false,
 			EDGE_TOKEN: undefined,
+			CLOUDFLARE_PURGE_TOKEN: undefined,
+			CLOUDFLARE_ZONE_ID: undefined,
 			DATABASE_URL: ':memory:'
 		}) satisfies typeof import('$app/env/private')
 );
@@ -56,6 +60,8 @@ for (const name of [
 	'ADMIN_TOKEN',
 	'ADMIN_DIRECT',
 	'EDGE_TOKEN',
+	'CLOUDFLARE_PURGE_TOKEN',
+	'CLOUDFLARE_ZONE_ID',
 	'DATABASE_URL'
 ]) {
 	delete process.env[name];

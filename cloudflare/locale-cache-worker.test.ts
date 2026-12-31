@@ -211,7 +211,7 @@ describe('cacheKeyUrl', () => {
 });
 
 describe('fetch handler', () => {
-	const PAGE_CACHE = 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600';
+	const PAGE_CACHE = 'public, max-age=0, s-maxage=43200, stale-while-revalidate=3600';
 	/** What the zone's Browser Cache TTL leaves on a response served from cache. */
 	const REWRITTEN_BY_ZONE = 'public, max-age=14400';
 
@@ -238,13 +238,15 @@ describe('fetch handler', () => {
 	/**
 	 * Stands in for `caches.default` as far as this Worker depends on it: entries
 	 * keyed by URL, a `put` that rejects what the real one rejects, and a `match`
-	 * that returns an immutable response whose Cache-Control the zone has rewritten.
+	 * that returns an immutable response whose Cache-Control the zone has rewritten,
+	 * without the Cache-Tag it was stored with, which the real one never returns.
 	 */
 	const fakeCache = {
 		async match(key: Request): Promise<Response | undefined> {
 			const hit = stored.get(key.url);
 			if (!hit) return undefined;
 			const response = hit.clone();
+			response.headers.delete('cache-tag');
 			response.headers.set('cache-control', REWRITTEN_BY_ZONE);
 			response.headers.set('cf-cache-status', 'HIT');
 			return immutable(response);
@@ -292,6 +294,29 @@ describe('fetch handler', () => {
 			typeof input === 'string' ? hitEndpoint(input, init) : origin(input)
 		);
 		vi.stubGlobal('caches', { default: fakeCache });
+	});
+
+	it.each([
+		['https://numbrrs.app/game/pwhl/MTL', 'page,team-pwhl-mtl'],
+		[
+			'https://numbrrs.app/fr/game/pwhl/MTL/__data.json?x-sveltekit-invalidated=01',
+			'page,team-pwhl-mtl'
+		],
+		['https://numbrrs.app/', 'page,home'],
+		['https://numbrrs.app/fr/privacy', 'page']
+	])('stores %s under the tags the origin purges it by', async (url, tags) => {
+		await get(url);
+
+		expect(stored.size).toBe(1);
+		expect([...stored.values()][0]?.headers.get('cache-tag')).toBe(tags);
+	});
+
+	it('keeps the tags off what the visitor gets, on a miss and on a hit', async () => {
+		const miss = await get('https://numbrrs.app/game/pwhl/MTL');
+		const hit = await get('https://numbrrs.app/game/pwhl/MTL');
+
+		expect(miss.headers.get('cache-tag')).toBeNull();
+		expect(hit.headers.get('cache-tag')).toBeNull();
 	});
 
 	it('serves the second request for a page from cache', async () => {

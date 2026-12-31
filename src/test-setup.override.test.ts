@@ -14,6 +14,8 @@ vi.mock('$app/env/private', () => ({
 	ADMIN_TOKEN: 'a-token-that-exists-only-in-this-test-file',
 	ADMIN_DIRECT: true,
 	EDGE_TOKEN: undefined,
+	CLOUDFLARE_PURGE_TOKEN: undefined,
+	CLOUDFLARE_ZONE_ID: undefined,
 	DATABASE_URL: ':memory:'
 }));
 

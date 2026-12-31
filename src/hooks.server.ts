@@ -8,6 +8,7 @@ import { reportError } from '#lib/server/alerts.ts';
 import { clientIp } from '#lib/server/client-ip.ts';
 import { ACCESS_COOKIE, ACCESS_HEADER, verifyAccessToken } from '#lib/server/cloudflare-access.ts';
 import { bootstrap, closeDb } from '#lib/server/db/index.ts';
+import { purgeAfterDeploy } from '#lib/server/edge-purge.ts';
 import { startSweeps } from '#lib/server/leagues/index.ts';
 import { installProcessGuards } from '#lib/server/process-guards.ts';
 import { createRateLimiter } from '#lib/server/rate-limit.ts';
@@ -48,6 +49,11 @@ if (!building) {
 	// APIs every hour for a local database nobody is looking at. The on-demand
 	// path still refreshes whatever a dev actually opens.
 	if (!dev) startSweeps();
+
+	// The edge may still hold pages from the previous build, naming script files
+	// this one doesn't serve. Once per build, and a while after boot; see
+	// edge-purge.ts.
+	if (!dev) purgeAfterDeploy();
 
 	if (!dev) {
 		if (ADMIN_DIRECT) {

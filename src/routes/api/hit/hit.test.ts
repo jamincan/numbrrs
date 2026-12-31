@@ -17,6 +17,8 @@ vi.mock('$app/env/private', () => ({
 	get EDGE_TOKEN() {
 		return env.edgeToken;
 	},
+	CLOUDFLARE_PURGE_TOKEN: undefined,
+	CLOUDFLARE_ZONE_ID: undefined,
 	DATABASE_URL: ':memory:'
 }));
 

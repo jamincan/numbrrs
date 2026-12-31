@@ -1,3 +1,4 @@
+import { cacheTagsFor } from '../src/lib/edge-cache';
 import {
 	HIT_PATH,
 	MAX_HITS,
@@ -248,6 +249,10 @@ export default {
 		) {
 			const stored = new Response(response.clone().body, response);
 			stored.headers.set(ORIGIN_CACHE_CONTROL, cacheControl);
+			// What lets the origin take this entry back out when the page changes, in
+			// every data centre at once; see #lib/edge-cache.ts. Only on the stored
+			// copy: a visitor has no use for it, and `cache.match` never returns it.
+			stored.headers.set('cache-tag', cacheTagsFor(url.pathname).join(','));
 			ctx.waitUntil(cache.put(cacheKey, stored));
 		}
 		return response;

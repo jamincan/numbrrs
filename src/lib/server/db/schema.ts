@@ -20,9 +20,12 @@ export const teams = sqliteTable('teams', {
  * Freshness and failure state for syncs, under the key `teams:<league>` or
  * `roster:<league>:<code>`. Kept in the database so it survives restarts.
  *
- * One row is not a sync at all: `status:write-probe`, which /api/status
- * rewrites to prove the database still accepts writes. Every reader here looks
- * a key up exactly, or by one of the two prefixes, so it is in nobody's way.
+ * Two rows are not syncs at all: `status:write-probe`, which /api/status
+ * rewrites to prove the database still accepts writes, and
+ * `edge:purged:<version>`, which records that the build of that version has
+ * had the edge cache purged (#lib/server/edge-purge.ts). Every reader here
+ * looks a key up exactly, or by one of the two prefixes, so neither is in
+ * anybody's way.
  *
  * Roster *freshness* lives on `teams.roster_synced_at` rather than here — this
  * table only tracks a roster's failures, so there is still exactly one answer

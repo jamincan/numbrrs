@@ -24,6 +24,16 @@ export const variables = defineEnvVars({
 			'Secret shared with the Cloudflare Workers, which send it as a bearer token when they report to the origin. Unset: those reports are refused.',
 		schema: (input) => input
 	},
+	CLOUDFLARE_PURGE_TOKEN: {
+		description:
+			'Cloudflare API token with the Cache Purge permission on the numbrrs.app zone, and nothing else. Lets the server take changed pages out of the edge cache. Unset, or CLOUDFLARE_ZONE_ID unset: nothing is purged, so the edge goes on serving a page as it was, after a roster change or a deploy, for up to 12 hours.',
+		schema: (input) => input
+	},
+	CLOUDFLARE_ZONE_ID: {
+		description:
+			"Zone ID of numbrrs.app, from the zone's Overview page in the Cloudflare dashboard. Not a secret, but needed alongside CLOUDFLARE_PURGE_TOKEN.",
+		schema: (input) => input
+	},
 	DATABASE_URL: {
 		description: 'SQLite file path. Unset: local.db in the working directory.',
 		schema: (input) => input

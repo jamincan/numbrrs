@@ -34,6 +34,11 @@ vi.mock('./chl', () => ({
 const reportError = vi.hoisted(() => vi.fn());
 vi.mock('../alerts', () => ({ reportError }));
 
+// What a sync asks to have taken out of the edge cache. The purge itself is
+// tested in edge-purge.test.ts; here it is only what gets asked for, and when.
+const queuePurge = vi.hoisted(() => vi.fn());
+vi.mock('../edge-purge', () => ({ queuePurge }));
+
 const {
 	ensureTeam,
 	ensureTeams,
@@ -124,6 +129,7 @@ function seedPlayer(
 beforeEach(() => {
 	initDb(new Database(':memory:'));
 	reportError.mockClear();
+	queuePurge.mockClear();
 	nhlFetchTeams.mockReset().mockResolvedValue([]);
 	nhlFetchRoster.mockReset().mockResolvedValue({ ok: true, players: [] } satisfies RosterResult);
 });
@@ -548,6 +554,171 @@ describe('syncRoster', () => {
 			.where(eq(syncState.key, `roster:${torId}`))
 			.get();
 		expect(state?.failureCount).toBe(1);
+	});
+});
+
+describe('edge cache purges', () => {
+	function player(id: number, overrides: Partial<LeaguePlayer> = {}): LeaguePlayer {
+		return {
+			id,
+			firstName: 'First',
+			lastName: 'Last',
+			sweaterNumber: null,
+			positionCode: 'C',
+			headshotUrl: '',
+			...overrides
+		};
+	}
+
+	function rosterAdapter(roster: LeaguePlayer[]): LeagueAdapter {
+		return fakeAdapter('nhl', {
+			fetchRoster: vi.fn().mockResolvedValue({ ok: true, players: roster } satisfies RosterResult)
+		});
+	}
+
+	/** Every tag asked for across all calls, as one set. */
+	function purged(): Set<string> {
+		return new Set(queuePurge.mock.calls.flatMap(([tags]) => [...(tags as Iterable<string>)]));
+	}
+
+	it('purges the team and the home page when a roster first arrives', async () => {
+		seedTeam('nhl', 'TOR');
+
+		await syncRoster(rosterAdapter([player(1)]), leagueTeam('TOR'));
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-tor']));
+	});
+
+	it('purges nothing when the roster is what is already stored', async () => {
+		const tor = seedTeam('nhl', 'TOR');
+		seedPlayer(tor, 'nhl', 1, { sweaterNumber: 16 });
+		seedPlayer(tor, 'nhl', 2, { sweaterNumber: 34, positionCode: 'D' });
+
+		await syncRoster(
+			rosterAdapter([
+				player(2, { sweaterNumber: 34, positionCode: 'D' }),
+				player(1, { sweaterNumber: 16 })
+			]),
+			leagueTeam('TOR')
+		);
+
+		expect(queuePurge).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, Partial<LeaguePlayer>]>([
+		['a new number', { sweaterNumber: 91 }],
+		['a new first name', { firstName: 'Other' }],
+		['a new last name', { lastName: 'Other' }],
+		['a new position', { positionCode: 'D' }],
+		['a new headshot', { headshotUrl: 'https://example.com/1.png' }]
+	])('purges the team for %s', async (_, change) => {
+		const tor = seedTeam('nhl', 'TOR');
+		seedPlayer(tor, 'nhl', 1, { sweaterNumber: 16 });
+
+		await syncRoster(
+			rosterAdapter([player(1, { sweaterNumber: 16, ...change })]),
+			leagueTeam('TOR')
+		);
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-tor']));
+	});
+
+	it('purges the team when a player leaves it', async () => {
+		const tor = seedTeam('nhl', 'TOR');
+		seedPlayer(tor, 'nhl', 1);
+		seedPlayer(tor, 'nhl', 2);
+
+		await syncRoster(rosterAdapter([player(1)]), leagueTeam('TOR'));
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-tor']));
+	});
+
+	it('purges the team a player was traded from as well, since the write takes them off it', async () => {
+		const tor = seedTeam('nhl', 'TOR');
+		const mtl = seedTeam('nhl', 'MTL');
+		seedPlayer(tor, 'nhl', 1);
+		seedPlayer(mtl, 'nhl', 2);
+
+		await syncRoster(rosterAdapter([player(1), player(2)]), leagueTeam('TOR'));
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-tor', 'team-nhl-mtl']));
+	});
+
+	it('purges nothing when the roster sync fails', async () => {
+		seedTeam('nhl', 'TOR');
+		const adapter = fakeAdapter('nhl', {
+			fetchRoster: vi
+				.fn()
+				.mockResolvedValue({ ok: false, reason: 'not-found' } satisfies RosterResult)
+		});
+
+		await syncRoster(adapter, leagueTeam('TOR'));
+
+		expect(queuePurge).not.toHaveBeenCalled();
+	});
+
+	it('purges nothing when the team list is what is already stored', async () => {
+		seedTeam('nhl', 'TOR');
+		seedTeam('nhl', 'MTL');
+
+		await syncTeamList(
+			fakeAdapter('nhl', {
+				fetchTeams: vi.fn().mockResolvedValue([leagueTeam('MTL'), leagueTeam('TOR')])
+			})
+		);
+
+		expect(queuePurge).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, Partial<LeagueTeam>]>([
+		['renames', { name: 'Toronto' }],
+		['gives a French name to', { nameFr: 'Toronto' }],
+		['gives a new logo to', { logoUrl: 'https://example.com/new.svg' }]
+	])('purges a team the list %s, and the home page', async (_, change) => {
+		seedTeam('nhl', 'TOR');
+		seedTeam('nhl', 'MTL');
+
+		await syncTeamList(
+			fakeAdapter('nhl', {
+				fetchTeams: vi.fn().mockResolvedValue([leagueTeam('MTL'), leagueTeam('TOR', change)])
+			})
+		);
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-tor']));
+	});
+
+	it('purges a team the list drops, whose page is now a 404', async () => {
+		seedTeam('nhl', 'TOR');
+		seedTeam('nhl', 'MTL');
+		seedTeam('nhl', 'OTT');
+
+		await syncTeamList(
+			fakeAdapter('nhl', {
+				fetchTeams: vi.fn().mockResolvedValue([leagueTeam('MTL'), leagueTeam('TOR')])
+			})
+		);
+
+		expect(purged()).toEqual(new Set(['home', 'team-nhl-ott']));
+	});
+
+	it('purges only the home page for a team the list adds, which had no page to replace', async () => {
+		seedTeam('nhl', 'TOR');
+
+		await syncTeamList(
+			fakeAdapter('nhl', {
+				fetchTeams: vi.fn().mockResolvedValue([leagueTeam('TOR'), leagueTeam('SEA')])
+			})
+		);
+
+		expect(purged()).toEqual(new Set(['home']));
+	});
+
+	it('purges nothing when the team list is refused', async () => {
+		seedTeam('nhl', 'TOR');
+
+		await syncTeamList(fakeAdapter('nhl', { fetchTeams: vi.fn().mockResolvedValue([]) }));
+
+		expect(queuePurge).not.toHaveBeenCalled();
 	});
 });
 

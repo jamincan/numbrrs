@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 	bootstrap: vi.fn(),
 	closeDb: vi.fn(),
 	startSweeps: vi.fn(),
+	purgeAfterDeploy: vi.fn(),
 	installProcessGuards: vi.fn(),
 	recordEvent: vi.fn(),
 	reportError: vi.fn(() => 'fingerprint-1'),
@@ -52,6 +53,8 @@ vi.mock('$app/env/private', () => ({
 	},
 	ALERT_WEBHOOK_URL: undefined,
 	EDGE_TOKEN: undefined,
+	CLOUDFLARE_PURGE_TOKEN: undefined,
+	CLOUDFLARE_ZONE_ID: undefined,
 	DATABASE_URL: ':memory:'
 }));
 vi.mock('#lib/server/db/index.ts', () => ({
@@ -59,6 +62,7 @@ vi.mock('#lib/server/db/index.ts', () => ({
 	closeDb: mocks.closeDb
 }));
 vi.mock('#lib/server/leagues/index.ts', () => ({ startSweeps: mocks.startSweeps }));
+vi.mock('#lib/server/edge-purge.ts', () => ({ purgeAfterDeploy: mocks.purgeAfterDeploy }));
 // Process-wide: the real one attaches handlers that end the process, which in a
 // test would be the worker running every other test in this file.
 vi.mock('#lib/server/process-guards.ts', () => ({
@@ -1041,11 +1045,22 @@ describe('boot', () => {
 		expect(mocks.reportError).not.toHaveBeenCalled();
 	});
 
+	it('asks for the previous build’s pages to be purged, once the database is open', async () => {
+		await boot({});
+
+		expect(mocks.purgeAfterDeploy).toHaveBeenCalledTimes(1);
+		// It reads the database to see whether this build has been purged already.
+		expect(mocks.bootstrap.mock.invocationCallOrder[0]).toBeLessThan(
+			mocks.purgeAfterDeploy.mock.invocationCallOrder[0] ?? 0
+		);
+	});
+
 	it('does nothing at all during a build', async () => {
 		await boot({ building: true, adminDirect: true, adminToken: 'short' });
 
 		expect(mocks.bootstrap).not.toHaveBeenCalled();
 		expect(mocks.startSweeps).not.toHaveBeenCalled();
+		expect(mocks.purgeAfterDeploy).not.toHaveBeenCalled();
 		expect(mocks.installProcessGuards).not.toHaveBeenCalled();
 		expect(process.listenerCount('sveltekit:shutdown')).toBe(0);
 		expect(warn).not.toHaveBeenCalled();
@@ -1067,6 +1082,8 @@ describe('boot', () => {
 
 		expect(mocks.bootstrap).toHaveBeenCalledTimes(1);
 		expect(mocks.startSweeps).not.toHaveBeenCalled();
+		// A dev server syncs into a local database; the real site's cache is not its own.
+		expect(mocks.purgeAfterDeploy).not.toHaveBeenCalled();
 		// A handler that ends the process does not belong under a dev server.
 		expect(mocks.installProcessGuards).not.toHaveBeenCalled();
 		expect(warn).not.toHaveBeenCalled();

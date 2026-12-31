@@ -11,6 +11,8 @@ vi.mock('$app/env/private', () => ({
 	ADMIN_TOKEN: undefined,
 	ADMIN_DIRECT: false,
 	EDGE_TOKEN: undefined,
+	CLOUDFLARE_PURGE_TOKEN: undefined,
+	CLOUDFLARE_ZONE_ID: undefined,
 	DATABASE_URL: ':memory:'
 }));
 

@@ -36,6 +36,8 @@ vi.mock('$app/env/private', () => ({
 		return env.webhook;
 	},
 	EDGE_TOKEN: undefined,
+	CLOUDFLARE_PURGE_TOKEN: undefined,
+	CLOUDFLARE_ZONE_ID: undefined,
 	DATABASE_URL: ':memory:'
 }));
 

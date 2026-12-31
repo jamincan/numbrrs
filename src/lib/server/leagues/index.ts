@@ -1,14 +1,16 @@
 import { getDb, type Player } from '../db';
 import { teams, players, syncState } from '../db/schema';
-import { and, count, eq, notInArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { reportError } from '../alerts';
+import { queuePurge } from '../edge-purge';
+import { HOME_TAG, teamTag } from '#lib/edge-cache.ts';
 import { LEAGUE_IDS, teamDbId, type LeagueId } from '#lib/leagues.ts';
 import { rosterOrder } from '#lib/game.ts';
 import { nhlAdapter } from './nhl';
 import { pwhlAdapter } from './pwhl';
 import { ohlAdapter, qmjhlAdapter, whlAdapter } from './chl';
 import { inBackoff, type FailureState } from './backoff';
-import type { LeagueAdapter, LeagueTeam } from './types';
+import type { LeagueAdapter, LeaguePlayer, LeagueTeam } from './types';
 
 /**
  * Keyed by league rather than listed, so a league added to `LEAGUES` without
@@ -183,6 +185,107 @@ export function isFresh(syncedAt: number | null | undefined, ttl: number): boole
 	return syncedAt != null && syncedAt > Date.now() - ttl;
 }
 
+/** The edge cache tag of the team stored under `dbId` (`<league>:<code>`). */
+function tagOfTeam(dbId: string): string {
+	const colon = dbId.indexOf(':');
+	return teamTag(dbId.slice(0, colon), dbId.slice(colon + 1));
+}
+
+/**
+ * Take what a sync changed out of the edge cache. The home page goes every
+ * time: it shows every league's teams and carries every roster in compressed
+ * form, so no change to either leaves it as it was.
+ */
+function purgeChanged(teamIds: Iterable<string>): void {
+	queuePurge([HOME_TAG, ...[...teamIds].map(tagOfTeam)]);
+}
+
+/**
+ * The teams whose page writing this list would change: those it renames or
+ * gives a new logo, and those it removes, whose stored page must turn into a
+ * 404. Empty when the list is what is already stored, which is most syncs.
+ * A team the list adds has no stored page to replace, but it does change the
+ * home page, hence the flag.
+ */
+function teamListChanges(
+	league: LeagueId,
+	leagueTeams: LeagueTeam[]
+): { changed: string[]; added: boolean } {
+	const stored = new Map(
+		getDb()
+			.select()
+			.from(teams)
+			.where(eq(teams.league, league))
+			.all()
+			.map((row) => [row.id, row])
+	);
+	const changed = new Set<string>();
+	let added = false;
+	const listed = new Set<string>();
+	for (const team of leagueTeams) {
+		const id = teamDbId(league, team.code);
+		listed.add(id);
+		const row = stored.get(id);
+		if (!row) added = true;
+		else if (
+			row.name !== team.name ||
+			row.nameFr !== (team.nameFr ?? null) ||
+			row.logoUrl !== team.logoUrl
+		) {
+			changed.add(id);
+		}
+	}
+	for (const id of stored.keys()) if (!listed.has(id)) changed.add(id);
+	return { changed: [...changed], added };
+}
+
+/**
+ * The teams whose page writing this roster would change. The team itself, if
+ * the roster differs from the stored one in anything a page shows. And any
+ * team a player on it is still stored under: the write moves them here (see
+ * the upsert in `syncRoster`), which takes them off that team's page too.
+ * Empty when nothing would change, which is most syncs: a roster refreshes
+ * every twelve hours and changes far less often.
+ */
+function rosterChanges(league: LeagueId, dbId: string, roster: LeaguePlayer[]): string[] {
+	const db = getDb();
+	const stored = new Map(
+		db
+			.select()
+			.from(players)
+			.where(eq(players.teamId, dbId))
+			.all()
+			.map((row) => [row.id, row])
+	);
+	const changed = new Set<string>();
+
+	const same =
+		stored.size === roster.length &&
+		roster.every((p) => {
+			const row = stored.get(p.id);
+			return (
+				row !== undefined &&
+				row.firstName === p.firstName &&
+				row.lastName === p.lastName &&
+				row.sweaterNumber === p.sweaterNumber &&
+				row.positionCode === p.positionCode &&
+				row.headshotUrl === p.headshotUrl
+			);
+		});
+	if (!same) changed.add(dbId);
+
+	const ids = roster.map((p) => p.id);
+	if (ids.length > 0) {
+		const elsewhere = db
+			.selectDistinct({ teamId: players.teamId })
+			.from(players)
+			.where(and(eq(players.league, league), inArray(players.id, ids), ne(players.teamId, dbId)))
+			.all();
+		for (const { teamId } of elsewhere) changed.add(teamId);
+	}
+	return [...changed];
+}
+
 function storedTeamCount(league: LeagueId): number {
 	return getDb().select({ n: count() }).from(teams).where(eq(teams.league, league)).get()?.n ?? 0;
 }
@@ -249,6 +352,9 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 		return;
 	}
 
+	// Measured before the write, which is what erases the difference.
+	const listChanges = teamListChanges(adapter.id, leagueTeams);
+
 	writeOrMarkFailed(teamListKey(adapter.id), () =>
 		getDb().transaction((tx) => {
 			for (const team of leagueTeams) {
@@ -281,6 +387,8 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 	);
 
 	markSynced(teamListKey(adapter.id));
+
+	if (listChanges.added || listChanges.changed.length > 0) purgeChanged(listChanges.changed);
 }
 
 /** Refresh one team's roster. */
@@ -324,6 +432,8 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 
 	const rosterPlayers = result.players;
 	const rosterIds = rosterPlayers.map((p) => p.id);
+	// Measured before the write, which is what erases the difference.
+	const changedTeams = rosterChanges(adapter.id, dbId, rosterPlayers);
 
 	writeOrMarkFailed(rosterKey(dbId), () =>
 		getDb().transaction((tx) => {
@@ -373,6 +483,8 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 	// Outside the transaction: the roster is what mattered, and a failed bit of
 	// bookkeeping shouldn't roll back a successful sync.
 	clearFailure(rosterKey(dbId));
+
+	if (changedTeams.length > 0) purgeChanged(changedTeams);
 }
 
 function teamRow(dbId: string) {

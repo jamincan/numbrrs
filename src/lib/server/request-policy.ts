@@ -256,26 +256,33 @@ export function frenchRedirectTarget(request: {
 export const NEGOTIATED_VARY = 'Accept-Language, Cookie';
 
 /**
- * Shared caches may serve a page for five minutes, and one that honours
+ * Shared caches may serve a page for twelve hours, and one that honours
  * `stale-while-revalidate` may keep serving the stale copy for an hour while it
  * revalidates behind the visitor's back.
  *
  * `max-age=0` deliberately leaves browsers revalidating, so a returning visitor
  * still sees current data; `s-maxage` is the number a CDN actually uses.
  *
+ * Rosters refresh on a 12-hour TTL and team lists on 24, so a page is static
+ * between syncs, and twelve hours keeps it at the edge for as long as its data
+ * could stay the same. What makes that safe is that the edge doesn't wait for
+ * it: a sync that changes a roster, and the first boot of a new build, purge
+ * the pages concerned (#lib/server/edge-purge.ts). Without a purge token the
+ * twelve hours are how stale a page can get.
+ *
+ * Long matters because traffic is thin and the cache is per data centre. At
+ * five minutes, a page was almost never asked for twice in the same data centre
+ * before it expired, and more than nine views in ten reached the origin.
+ *
  * `stale-while-revalidate` does nothing in the cache that fronts these pages
  * today. The Worker stores them through Cloudflare's Cache API, which ignores
- * the directive (see cloudflare/locale-cache-worker.ts): an entry past its 300
- * seconds is a miss, and the next visitor in each data centre waits on the
- * origin, which may be part-way through an 8s blocking upstream sync. It stays
- * in the header for any standard shared cache that handles a response instead,
- * where it spares that visitor the wait.
- *
- * Rosters refresh on a 12-hour TTL and team lists on 24, so a team page is
- * effectively static between syncs. Re-rendering it per request is waste, and
- * removing that waste is the cheapest protection against a spike there is.
+ * the directive (see cloudflare/locale-cache-worker.ts): an expired entry is a
+ * miss, and the next visitor in each data centre waits on the origin, which may
+ * be part-way through an 8s blocking upstream sync. It stays in the header for
+ * any standard shared cache that handles a response instead, where it spares
+ * that visitor the wait.
  */
-export const PAGE_CACHE = 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600';
+export const PAGE_CACHE = 'public, max-age=0, s-maxage=43200, stale-while-revalidate=3600';
 
 /** For anything that must not be stored: redirects that depend on the visitor, refusals, /admin. */
 export const NO_STORE = 'private, no-store';

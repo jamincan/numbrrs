@@ -267,5 +267,5 @@ if (failing.length > 0) {
 }
 
 console.log(
-	`\nDeployed ${sha.slice(0, 7)}. Remember to purge the Cloudflare cache: until then the edge may keep serving pages from the previous build.`
+	`\nDeployed ${sha.slice(0, 7)}. The new build purges the edge cache itself about 30 seconds after it boots. If \`flyctl logs\` shows "[edge-purge] … unset" instead, purge it by hand: until then the edge may keep serving pages from the previous build.`
 );

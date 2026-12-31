@@ -91,7 +91,8 @@ leagues' and HockeyTech's image servers.
 the code when any of this changes.
 
 The home page, `/privacy` and every `/game/…` page are served from the Worker's
-cache for up to five minutes at a time, and a cache hit never reaches the
+cache for up to twelve hours at a time (less when the page changes, see
+[purging](#purging-the-edge-cache)), and a cache hit never reaches the
 machine. So the Worker reports those views itself: it gathers them and posts
 them to `/api/hit`, up to 25 at a time or every ten seconds, signed with
 `EDGE_TOKEN`, and the origin records each one as it would have recorded a page
@@ -129,10 +130,12 @@ Around a deploy:
 - **Before, if it adds a file to `drizzle/`:** take a volume snapshot. Migrations
   run when the server boots and nothing un-applies them. See
   [`docs/restore.md`](docs/restore.md#before-a-deploy-that-migrates).
-- **After, always:** purge the Cloudflare cache (dashboard → Caching →
-  Configuration → Purge Everything). Pages cached at the edge still name the
+- **After, nothing to purge:** the new build purges the Worker's pages itself,
+  about 30 seconds after it boots. Pages cached at the edge still name the
   previous build's hashed files under `/_app/immutable/`, which the new image
-  does not contain, so until they expire they can load without their scripts.
+  does not contain, so left alone they could load without their scripts for up
+  to twelve hours. See [purging](#purging-the-edge-cache), including what to do
+  if it isn't configured.
 - **After, if the commit touched the Worker:** deploy it too — next section.
 
 ### Roll back
@@ -144,7 +147,8 @@ flyctl deploy --image <image reference> -a numbrrs
 
 Run it from a checkout of the commit being rolled back to, so `fly.toml` matches
 the image — for a release the deploy script made, the `git-<sha>` label says
-which commit that is — then purge the cache again.
+which commit that is. The older build purges the edge when it boots, as any
+build does on its first boot.
 
 Migrations are forward-only, so the older code meets the newer schema. That is
 safe only when what the newer release added was purely additive — a new table,
@@ -166,8 +170,8 @@ or `wrangler.toml` changes, and whenever the locale code it imports from
 `LOCALE_COOKIE`) — otherwise the edge sorts visitors into its per-language cache
 slots by rules the origin no longer follows. The same goes for the league rule
 in `src/lib/leagues.ts` (`resolveLeague`), which decides which copy of the home
-page a visitor gets, and for `src/lib/edge-hits.ts`, the shape of the page-view
-reports.
+page a visitor gets, for `src/lib/edge-hits.ts`, the shape of the page-view
+reports, and for `src/lib/edge-cache.ts`, the tags the origin purges pages by.
 
 The Worker holds one secret, `EDGE_TOKEN`, which must equal the Fly secret of
 the same name:
@@ -177,6 +181,44 @@ pnpm exec wrangler secret put EDGE_TOKEN
 ```
 
 Without it the Worker still caches; it just reports no page views.
+
+#### Purging the edge cache
+
+Pages stay in the Worker's cache for twelve hours, because traffic is thin and
+each Cloudflare data centre keeps its own copy: at five minutes, more than nine
+views in ten reached the machine. They don't go stale for that long, because the
+app takes them out itself (`src/lib/server/edge-purge.ts`):
+
+- A roster sync that changes a team purges that team's page and the home page.
+  A sync that changes nothing, which is most of them, purges nothing.
+- A team list that renames, adds or drops a team purges the home page and the
+  teams concerned.
+- The first boot of each build purges every page, about 30 seconds in. The
+  build it did that for is recorded in `sync_state`, so a restart of the same
+  build doesn't purge again.
+
+The Worker tags each page it stores (`src/lib/edge-cache.ts`), and the app
+sends those tags to Cloudflare's purge API, which clears them in every data
+centre at once. Requests are gathered for 30 seconds, since the free plan allows
+five tag purges a minute.
+
+It needs two Fly secrets:
+
+```bash
+fly secrets set --stage CLOUDFLARE_PURGE_TOKEN=<token> CLOUDFLARE_ZONE_ID=<zone id>
+```
+
+The token is a custom API token (Cloudflare dashboard → My Profile → API
+Tokens → Create Token → Custom token) with one permission, Zone → Cache Purge →
+Purge, on the `numbrrs.app` zone, no IP filter (Fly's outgoing addresses
+change), and no expiry. The zone ID is on the zone's Overview page.
+
+Without them nothing is purged: the boot log says so (`[edge-purge] … unset`),
+pages go stale for up to twelve hours after a roster change, and after a deploy
+the cache has to be purged by hand (dashboard → Caching → Configuration → Purge
+Everything). A purge Cloudflare refuses (a revoked token, a wrong zone) raises
+an alert and is not retried. One that fails on Cloudflare's side is retried,
+waiting up to an hour between tries.
 
 English home-page URLs that carry a query string (`/?utm_…`, `/?league=pwhl`) do
 not pass through the Worker: a route pattern cannot contain a query string, and
@@ -378,21 +420,22 @@ Nothing in the repo records these, and nothing in it would recreate them.
 "Verify" marks a value that could not be read when this table was written —
 check it rather than trusting the table.
 
-| Where                                                 | Setting                            | Should be                                                                                                                                                                                                                           |
-| ----------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare → DNS                                      | `numbrrs.app` records              | Proxied, pointing at the Fly app. Verify.                                                                                                                                                                                           |
-| Cloudflare → SSL/TLS                                  | Encryption mode                    | Full (strict). Verify.                                                                                                                                                                                                              |
-| Cloudflare → Zero Trust → Access                      | Application on `numbrrs.app/admin` | Present, with the team domain and AUD tag that `src/lib/server/cloudflare-access.ts` expects. Who its policy admits: verify.                                                                                                        |
-| Cloudflare → Caching → Configuration                  | Browser Cache TTL                  | Respect Existing Headers. Any other value overrides the pages' `max-age=0`, and browsers then keep a page across a deploy, where no purge reaches it. Verify.                                                                       |
-| Cloudflare → Web Analytics                            | The injected RUM beacon            | Off for `numbrrs.app`. The privacy page says there are no third-party analytics, and that is only true while this is off. Verify.                                                                                                   |
-| Cloudflare → Workers & Pages → `numbrrs-locale-cache` | Routes                             | Those in `wrangler.toml`.                                                                                                                                                                                                           |
-| Cloudflare → Workers & Pages → `numbrrs-locale-cache` | Each route's failure mode          | Fail open, so that past the plan's daily request limit visitors go straight to the origin instead of getting a Cloudflare 1027 error page. Reset by every `pnpm run cf:deploy`; set it again afterwards.                            |
-| Cloudflare → Workers & Pages                          | Plan                               | Workers Free: 100,000 requests a day across the account, resetting at midnight UTC. Every `/privacy` and `/game/…` request counts, cache hit or not.                                                                                |
-| Cloudflare → Workers & Pages → `numbrrs-uptime`       | Cron Trigger and KV binding        | Every five minutes, with `UPTIME_STATE` bound to the namespace whose id is in `wrangler.uptime.toml`. No routes, no workers.dev address. All of it is put back by `pnpm run cf:deploy:uptime`.                                      |
-| Cloudflare → Workers & Pages → `numbrrs-uptime`       | Secret `ALERT_WEBHOOK_URL`         | Set, to a Discord webhook. Nothing in the repo holds it; `pnpm exec wrangler secret list -c wrangler.uptime.toml` shows names only.                                                                                                 |
-| Fly → app `numbrrs`                                   | Secrets                            | `ADMIN_TOKEN` and `ALERT_WEBHOOK_URL`; `ADMIN_DIRECT` absent. A `DATABASE_URL` secret left from before `fly.toml` carried the path is harmless while it says `/data/numbrrs.db`. `flyctl secrets list -a numbrrs` shows names only. |
-| Fly → volume `vol_vjyk76mg6yz027zv`                   | Snapshot schedule and retention    | Daily, kept 5 days (Fly's default). `flyctl volumes show vol_vjyk76mg6yz027zv -a numbrrs`; change with `flyctl volumes update vol_vjyk76mg6yz027zv --snapshot-retention <days> -a numbrrs`.                                         |
-| Fly → app `numbrrs`                                   | Certificates                       | One for `numbrrs.app`, and one for each host the app redirects from (`REDIRECT_HOSTNAMES` in `src/lib/site.ts`) that should still answer. `flyctl certs list -a numbrrs`. Verify.                                                   |
+| Where                                                 | Setting                            | Should be                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare → DNS                                      | `numbrrs.app` records              | Proxied, pointing at the Fly app. Verify.                                                                                                                                                                                                                                                         |
+| Cloudflare → SSL/TLS                                  | Encryption mode                    | Full (strict). Verify.                                                                                                                                                                                                                                                                            |
+| Cloudflare → Zero Trust → Access                      | Application on `numbrrs.app/admin` | Present, with the team domain and AUD tag that `src/lib/server/cloudflare-access.ts` expects. Who its policy admits: verify.                                                                                                                                                                      |
+| Cloudflare → My Profile → API Tokens                  | The cache purge token              | One permission, Zone → Cache Purge → Purge, on `numbrrs.app` only. No IP filter, no expiry. Its value is the Fly secret `CLOUDFLARE_PURGE_TOKEN`; a token rolled here has to be set there again.                                                                                                  |
+| Cloudflare → Caching → Configuration                  | Browser Cache TTL                  | Respect Existing Headers. Any other value overrides the pages' `max-age=0`, and browsers then keep a page across a deploy, where no purge reaches it. Verify.                                                                                                                                     |
+| Cloudflare → Web Analytics                            | The injected RUM beacon            | Off for `numbrrs.app`. The privacy page says there are no third-party analytics, and that is only true while this is off. Verify.                                                                                                                                                                 |
+| Cloudflare → Workers & Pages → `numbrrs-locale-cache` | Routes                             | Those in `wrangler.toml`.                                                                                                                                                                                                                                                                         |
+| Cloudflare → Workers & Pages → `numbrrs-locale-cache` | Each route's failure mode          | Fail open, so that past the plan's daily request limit visitors go straight to the origin instead of getting a Cloudflare 1027 error page. Reset by every `pnpm run cf:deploy`; set it again afterwards.                                                                                          |
+| Cloudflare → Workers & Pages                          | Plan                               | Workers Free: 100,000 requests a day across the account, resetting at midnight UTC. Every `/privacy` and `/game/…` request counts, cache hit or not.                                                                                                                                              |
+| Cloudflare → Workers & Pages → `numbrrs-uptime`       | Cron Trigger and KV binding        | Every five minutes, with `UPTIME_STATE` bound to the namespace whose id is in `wrangler.uptime.toml`. No routes, no workers.dev address. All of it is put back by `pnpm run cf:deploy:uptime`.                                                                                                    |
+| Cloudflare → Workers & Pages → `numbrrs-uptime`       | Secret `ALERT_WEBHOOK_URL`         | Set, to a Discord webhook. Nothing in the repo holds it; `pnpm exec wrangler secret list -c wrangler.uptime.toml` shows names only.                                                                                                                                                               |
+| Fly → app `numbrrs`                                   | Secrets                            | `ADMIN_TOKEN`, `ALERT_WEBHOOK_URL`, `EDGE_TOKEN`, `CLOUDFLARE_PURGE_TOKEN` and `CLOUDFLARE_ZONE_ID`; `ADMIN_DIRECT` absent. A `DATABASE_URL` secret left from before `fly.toml` carried the path is harmless while it says `/data/numbrrs.db`. `flyctl secrets list -a numbrrs` shows names only. |
+| Fly → volume `vol_vjyk76mg6yz027zv`                   | Snapshot schedule and retention    | Daily, kept 5 days (Fly's default). `flyctl volumes show vol_vjyk76mg6yz027zv -a numbrrs`; change with `flyctl volumes update vol_vjyk76mg6yz027zv --snapshot-retention <days> -a numbrrs`.                                                                                                       |
+| Fly → app `numbrrs`                                   | Certificates                       | One for `numbrrs.app`, and one for each host the app redirects from (`REDIRECT_HOSTNAMES` in `src/lib/site.ts`) that should still answer. `flyctl certs list -a numbrrs`. Verify.                                                                                                                 |
 
 ## Documentation
 

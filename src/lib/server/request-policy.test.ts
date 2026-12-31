@@ -452,7 +452,7 @@ describe('cacheControlFor', () => {
 	it('pins the values a CDN acts on', () => {
 		// The Cloudflare Worker keys off `public` and `s-maxage`; changing these
 		// changes what it caches, so that should be a deliberate edit here too.
-		expect(PAGE_CACHE).toBe('public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
+		expect(PAGE_CACHE).toBe('public, max-age=0, s-maxage=43200, stale-while-revalidate=3600');
 		expect(NO_STORE).toBe('private, no-store');
 	});
 

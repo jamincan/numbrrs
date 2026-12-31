@@ -11,7 +11,7 @@ export async function load({ cookies, url, params, locals, setHeaders }) {
 
 	// The wait above is capped and a failing league is skipped, so the list can
 	// come back short. A page with a league missing must not be shared: the edge
-	// would go on handing out the "still syncing" message for minutes after the
+	// would go on handing out the "still syncing" message for hours after the
 	// sync lands. Every league counts, not just the one on show, because the
 	// other tabs are filled from this same response without asking again.
 	const listed = new Set(rows.map((team) => team.league));

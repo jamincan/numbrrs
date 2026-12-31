@@ -32,7 +32,7 @@ export async function load({ params, url, locals, depends }) {
 
 	// Headers go out before a streamed roster resolves, so whether it will be
 	// empty has to be judged from what's stored now. An empty page must not be
-	// shared: the edge would keep serving "no roster" for minutes after the sync
+	// shared: the edge would keep serving "no roster" for hours after the sync
 	// lands. If the sync below does fill it in, the only cost is this one
 	// response going uncached.
 	if (!hasStoredRoster(params.league, code)) locals.uncacheable = true;
