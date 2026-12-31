@@ -70,8 +70,10 @@ interface AlertDelivery {
 /**
  * Whole seconds, so that it comes out the same however long after boot this
  * module is first loaded. The probe counts a change in it as a restart.
+ * Rounded down: rounding to the nearest second could put the boot up to half a
+ * second in the future.
  */
-const BOOTED_AT = Math.round((Date.now() - process.uptime() * 1000) / 1000) * 1000;
+const BOOTED_AT = Math.floor((Date.now() - process.uptime() * 1000) / 1000) * 1000;
 
 /**
  * The one row the write probe rewrites. It shares `sync_state` with the sync
