@@ -1,5 +1,5 @@
 /**
- * Usage: `node scripts/contrast-check.mjs [--root <dir>] [--verbose]`
+ * Usage: `node scripts/contrast-check.ts [--root <dir>] [--verbose]`
  *
  * Computes the WCAG 2.2 contrast ratio of the text the site draws over a
  * colour, for every team with a palette, and exits non-zero if any pair is
@@ -32,6 +32,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { DisplayColors, TeamColors } from '#lib/team-colors.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,17 +57,28 @@ const NARROWEST_CARD_PX = 136;
  * letter-spacing.
  */
 const NUMBER_EM = 1.7;
-const LONGEST_NAME = { em: 13, chars: 32 };
+/** A string's advance width in em, and its length for letter-spacing. */
+interface Measure {
+	em: number;
+	chars: number;
+}
+
+const LONGEST_NAME: Measure = { em: 13, chars: 32 };
 const LONGEST_PROMPT = { em: 9.6, chars: 22 };
 /** A player name long enough to wrap on any card: "Emile-Alexandro Lemieux-Goupil". */
 const LONGEST_PLAYER = { em: 12.8, chars: 30 };
 
 // ---------------------------------------------------------------- colour
 
-/** @typedef {[number, number, number]} Rgb sRGB, each channel 0–255. */
+/** sRGB, each channel 0–255. */
+type Rgb = [number, number, number];
 
-/** @param {string} hex @returns {Rgb} */
-function parseHex(hex) {
+/** Each channel of a colour through `fn`. */
+function channels(rgb: readonly number[], fn: (v: number, i: number) => number): Rgb {
+	return [fn(rgb[0] ?? 0, 0), fn(rgb[1] ?? 0, 1), fn(rgb[2] ?? 0, 2)];
+}
+
+function parseHex(hex: string): Rgb {
 	const h = hex.replace('#', '');
 	const full =
 		h.length === 3
@@ -76,11 +88,11 @@ function parseHex(hex) {
 				: (() => {
 						throw new Error(`Not a hex colour: ${hex}`);
 					})();
-	return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
+	return channels([0, 2, 4], (i) => parseInt(full.slice(i, i + 2), 16));
 }
 
-/** @param {number} l 0–1 @param {number} c @param {number} hDeg @returns {Rgb} */
-function oklchToRgb(l, c, hDeg) {
+/** `l` is 0–1. */
+function oklchToRgb(l: number, c: number, hDeg: number): Rgb {
 	const h = (hDeg * Math.PI) / 180;
 	const a = c * Math.cos(h);
 	const b = c * Math.sin(h);
@@ -92,14 +104,14 @@ function oklchToRgb(l, c, hDeg) {
 		-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
 		-0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_
 	];
-	return linear.map((v) => {
+	return channels(linear, (v) => {
 		const x = Math.min(1, Math.max(0, v));
 		return 255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055);
 	});
 }
 
-/** @param {string} value a CSS colour as Tailwind's theme writes it @returns {Rgb} */
-function parseColor(value) {
+/** A CSS colour as Tailwind's theme writes it. */
+function parseColor(value: string): Rgb {
 	const v = value.trim();
 	if (v.startsWith('#')) return parseHex(v);
 	const oklch = /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+|none)\s*\)$/.exec(v);
@@ -112,38 +124,34 @@ function parseColor(value) {
 	throw new Error(`Cannot read the colour "${value}"`);
 }
 
-/** @param {Rgb} rgb */
-function luminance(rgb) {
-	const [r, g, b] = rgb.map((v) => {
+function luminance(rgb: Rgb): number {
+	const [r, g, b] = channels(rgb, (v) => {
 		const c = v / 255;
 		return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 	});
 	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** @param {Rgb} a @param {Rgb} b */
-function contrast(a, b) {
-	const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+function contrast(a: Rgb, b: Rgb): number {
+	const la = luminance(a);
+	const lb = luminance(b);
+	const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
 	return (hi + 0.05) / (lo + 0.05);
 }
 
-/** `top` at `alpha` over `under`, the way a browser composites in sRGB.
- *  @param {Rgb} top @param {number} alpha @param {Rgb} under @returns {Rgb} */
-function over(top, alpha, under) {
-	return under.map((v, i) => v + (top[i] - v) * alpha);
+/** `top` at `alpha` over `under`, the way a browser composites in sRGB. */
+function over(top: Rgb, alpha: number, under: Rgb): Rgb {
+	return channels(under, (v, i) => v + ((top[i] ?? 0) - v) * alpha);
 }
 
-const WHITE = /** @type {Rgb} */ ([255, 255, 255]);
-const BLACK = /** @type {Rgb} */ ([0, 0, 0]);
+const WHITE: Rgb = [255, 255, 255];
+const BLACK: Rgb = [0, 0, 0];
 
 // ---------------------------------------------------------------- sources
 
-/** @param {string} root */
-function sources(root) {
-	/** @type {Map<string, string>} */
-	const cache = new Map();
-	/** @param {string} file */
-	const read = (file) => {
+function sources(root: string) {
+	const cache = new Map<string, string>();
+	const read = (file: string): string => {
 		let text = cache.get(file);
 		if (text === undefined) {
 			text = readFileSync(join(root, file), 'utf8');
@@ -156,35 +164,32 @@ function sources(root) {
 	 * The first capture of `pattern` in `file`. Throws rather than returning
 	 * nothing: a pattern that stops matching means the markup moved, and a
 	 * check that quietly measures nothing would pass forever.
-	 * @param {string} file @param {RegExp} pattern
 	 */
-	const capture = (file, pattern) => {
+	const capture = (file: string, pattern: RegExp): string => {
 		const match = pattern.exec(read(file));
 		if (!match || match[1] === undefined)
 			throw new Error(
-				`${file}: nothing matches ${pattern}. The markup this check reads has changed; update the pattern in scripts/contrast-check.mjs.`
+				`${file}: nothing matches ${pattern}. The markup this check reads has changed; update the pattern in scripts/contrast-check.ts.`
 			);
 		return match[1];
 	};
 
-	/** As `capture`, for something a file may not have. @param {string} file @param {RegExp} pattern */
-	const optional = (file, pattern) => pattern.exec(read(file))?.[1];
+	/** As `capture`, for something a file may not have. */
+	const optional = (file: string, pattern: RegExp) => pattern.exec(read(file))?.[1];
 
 	return { read, capture, optional };
 }
 
 /**
  * Tailwind's palette, with the site's own additions and overrides on top.
- * @param {string} root @param {ReturnType<typeof sources>} src
  */
-function palette(root, src) {
+function palette(root: string, src: ReturnType<typeof sources>) {
 	const theme = [REPO, root]
 		.map((dir) => join(dir, 'node_modules/tailwindcss/theme.css'))
 		.find((file) => existsSync(file));
 	if (!theme) throw new Error('tailwindcss/theme.css not found; is node_modules installed?');
 
-	/** @type {Map<string, string>} */
-	const colors = new Map();
+	const colors = new Map<string, string>();
 	for (const css of [readFileSync(theme, 'utf8'), src.read('src/app.css')]) {
 		for (const [, name, value] of css.matchAll(/--color-([\w-]+):\s*([^;]+);/g)) {
 			if (name && value) colors.set(name, value);
@@ -192,11 +197,9 @@ function palette(root, src) {
 	}
 
 	/**
-	 * A colour utility's value, as [colour, alpha].
-	 * @param {string} token e.g. `gray-400`, `white/70`
-	 * @returns {[Rgb, number]}
+	 * A colour utility's value (`gray-400`, `white/70`), as [colour, alpha].
 	 */
-	return (token) => {
+	return (token: string): [Rgb, number] => {
 		const [name = '', alpha] = token.split('/');
 		const value = colors.get(name);
 		if (!value) throw new Error(`No colour named "${name}" in the theme`);
@@ -217,9 +220,8 @@ const SIZE_UTILITIES = new Map([
 /**
  * The utility in a class list that sets `prefix`'s colour, skipping the ones
  * that share the prefix but set something else, and anything behind a variant.
- * @param {string} classes @param {'text' | 'bg' | 'border'} prefix
  */
-function colorUtility(classes, prefix) {
+function colorUtility(classes: string, prefix: 'text' | 'bg' | 'border'): string | undefined {
 	const found = classes
 		.split(/\s+/)
 		.filter((c) => c.startsWith(`${prefix}-`) && !c.includes(':'))
@@ -230,33 +232,31 @@ function colorUtility(classes, prefix) {
 }
 
 /**
- * A CSS length in px. `em` is the element's own font size.
- * @param {string} expr e.g. `4.5cqw`, `max(0.75rem,4.5cqw)`
- * @param {number} cardPx the card's width, which is what `cqw` measures
- * @param {number} [em]
+ * A CSS length (`4.5cqw`, `max(0.75rem,4.5cqw)`) in px. `cardPx` is the card's
+ * width, which is what `cqw` measures; `em` is the element's own font size.
  */
-function px(expr, cardPx, em = NaN) {
+function px(expr: string, cardPx: number, em = NaN): number {
 	const js = expr
 		.replace(/_/g, ' ')
-		.replace(/([\d.]+)cqw/g, (_, n) => `(${n}*${cardPx / 100})`)
-		.replace(/([\d.]+)rem/g, (_, n) => `(${n}*${REM})`)
-		.replace(/([\d.]+)em/g, (_, n) => `(${n}*${em})`)
+		.replace(/([\d.]+)cqw/g, (_, n: string) => `(${n}*${cardPx / 100})`)
+		.replace(/([\d.]+)rem/g, (_, n: string) => `(${n}*${REM})`)
+		.replace(/([\d.]+)em/g, (_, n: string) => `(${n}*${em})`)
 		.replace(/([\d.]+)px/g, '$1')
 		.replace(/\b(max|min)\(/g, 'Math.$1(');
 	if (!/^[\d.\s()*+\-/,Mathmaxin]+$/.test(js)) throw new Error(`Cannot evaluate length "${expr}"`);
-	const value = Number(new Function(`return ${js}`)());
+	// Only digits, operators and Math.max/min get this far (checked above).
+	const evaluate = new Function(`return ${js}`) as () => unknown;
+	const value = Number(evaluate());
 	if (!Number.isFinite(value)) throw new Error(`Length "${expr}" did not come to a number`);
 	return value;
 }
 
 /**
  * What the layout model needs to know about one line of text on a card.
- * @param {string} classes
  */
-function textBox(classes) {
+function textBox(classes: string) {
 	const list = classes.split(/\s+/);
-	/** @param {RegExp} pattern */
-	const arbitrary = (pattern) => {
+	const arbitrary = (pattern: RegExp) => {
 		for (const c of list) {
 			const m = pattern.exec(c);
 			if (m?.[1]) return m[1];
@@ -294,8 +294,9 @@ function textBox(classes) {
 	};
 }
 
-/** @param {number} fontPx @param {number} weight */
-function isLarge(fontPx, weight) {
+type TextBox = ReturnType<typeof textBox>;
+
+function isLarge(fontPx: number, weight: number): boolean {
 	return fontPx >= LARGE_PX || (weight >= 700 && fontPx >= LARGE_BOLD_PX);
 }
 
@@ -304,10 +305,8 @@ function isLarge(fontPx, weight) {
 /**
  * How many lines the longest string could take in a box this wide. Rounded up
  * generously once it no longer fits on one: words don't break evenly.
- * @param {{ em: number, chars: number }} text @param {number} fontPx
- * @param {number} trackingPx @param {number} widthPx
  */
-function linesFor(text, fontPx, trackingPx, widthPx) {
+function linesFor(text: Measure, fontPx: number, trackingPx: number, widthPx: number): number {
 	const need = text.em * fontPx + text.chars * trackingPx;
 	if (need <= widthPx) return 1;
 	return Math.min(4, Math.ceil((need / widthPx) * 1.6));
@@ -316,9 +315,8 @@ function linesFor(text, fontPx, trackingPx, widthPx) {
 /**
  * How far along a `linear-gradient(<angle>deg, …)` a point of the card is, 0
  * at the first stop. Coordinates in hundredths of the card's width.
- * @param {number} angleDeg @param {number} x @param {number} y
  */
-function gradientAt(angleDeg, x, y) {
+function gradientAt(angleDeg: number, x: number, y: number): number {
 	const a = (angleDeg * Math.PI) / 180;
 	const dx = Math.sin(a);
 	const dy = -Math.cos(a);
@@ -327,32 +325,38 @@ function gradientAt(angleDeg, x, y) {
 	return Math.min(1, Math.max(0, t));
 }
 
-/** @typedef {{ lead: number, height: number, width: number }} Box px; `lead` is the margin above it. */
+/** In px; `lead` is the margin above it. */
+interface Box {
+	lead: number;
+	height: number;
+	width: number;
+}
+
+interface Face {
+	angle: number;
+	/** Narrowest and widest card, px. */
+	widths: [number, number];
+	/** The column's own padding. */
+	padding: string;
+	gap: string;
+	/** Each row's possible boxes at that card width. */
+	rows: (cardPx: number) => { key: string; variants: Box[] }[];
+}
 
 /**
  * Lays out a card face — a centred column — at every width the card can have,
  * and reports, per line of it, the earliest point of the gradient its box
  * reaches and the smallest it is ever drawn.
- *
- * @param {object} face
- * @param {number} face.angle
- * @param {[number, number]} face.widths narrowest and widest card, px
- * @param {string} face.padding the column's own padding
- * @param {string} face.gap
- * @param {(cardPx: number) => { key: string, variants: Box[] }[]} face.rows
- *   Each row's possible boxes at that card width.
  */
-function layOut(face) {
-	/** @type {Map<string, number>} */
-	const earliest = new Map();
+function layOut(face: Face): Map<string, number> {
+	const earliest = new Map<string, number>();
 	for (let cardPx = face.widths[0]; cardPx <= face.widths[1]; cardPx += 2) {
 		const unit = cardPx / 100;
 		const gap = px(face.gap, cardPx);
 		const rows = face.rows(cardPx);
 
 		// Every combination of the rows' variants.
-		/** @type {Box[][]} */
-		let combos = [[]];
+		let combos: Box[][] = [[]];
 		for (const row of rows) combos = combos.flatMap((c) => row.variants.map((v) => [...c, v]));
 
 		for (const combo of combos) {
@@ -375,44 +379,66 @@ function layOut(face) {
 
 // ---------------------------------------------------------------- the audit
 
-/**
- * @typedef {object} Pair
- * @property {string} id
- * @property {string} what
- * @property {number} threshold
- * @property {{ team: string, ratio: number }[]} results one per team, or one in all for a pair no team colours
- * @property {string} [note]
- */
+interface Pair {
+	id: string;
+	what: string;
+	threshold: number;
+	/** One per team, or one in all for a pair no team colours. */
+	results: { team: string; ratio: number }[];
+	note?: string | undefined;
+}
+
+export interface Report {
+	pairs: Pair[];
+	failures: number;
+	outgrown: string[];
+	watermarkNote: string;
+	stops: Record<string, number>;
+}
 
 /**
- * @param {string} [root] the checkout to read
- * @returns {Promise<{ pairs: Pair[], failures: number, outgrown: string[], watermarkNote: string, stops: Record<string, number> }>}
+ * What this reads from src/lib/team-colors.ts. Loaded from `root`, which may
+ * be another checkout, so what it exports is checked as it is used rather
+ * than taken on trust: an older one may have no `CARD_STOPS`.
  */
-export async function audit(root = REPO) {
+interface TeamColorsModule {
+	TEAM_IDS?: unknown;
+	getTeamColors(league: string, code: string): DisplayColors;
+	frontInk(colors: TeamColors): Record<string, { alpha: number; scrim: number }>;
+	CARD_STOPS?: Record<string, number>;
+}
+
+interface Team {
+	id: string;
+	colors: DisplayColors;
+}
+
+/** Audit the checkout at `root`. */
+export async function audit(root = REPO): Promise<Report> {
 	const src = sources(root);
 	const color = palette(root, src);
 
-	const teamColors = await import(pathToFileURL(join(root, 'src/lib/team-colors.ts')).href);
-	/** @type {string[]} */
+	const teamColors = (await import(
+		pathToFileURL(join(root, 'src/lib/team-colors.ts')).href
+	)) as TeamColorsModule;
 	const ids = teamColors.TEAM_IDS;
-	if (!Array.isArray(ids) || ids.length === 0)
+	if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string'))
 		throw new Error('src/lib/team-colors.ts exports no TEAM_IDS to walk');
-	/** @type {{ id: string, colors: any }[]} */
-	const teams = ids.map((id) => {
+	const teams: Team[] = ids.map((id: string) => {
 		const [league = '', code = ''] = id.split(':');
 		return { id, colors: teamColors.getTeamColors(league, code) };
 	});
 	// A team with no palette gets the fallback, which has to read as well.
 	teams.push({ id: '(no palette)', colors: teamColors.getTeamColors('nhl', '\u0000') });
 
-	/** @type {Pair[]} */
-	const pairs = [];
-	/**
-	 * @param {string} id @param {string} what @param {number} threshold
-	 * @param {(team: { id: string, colors: any }) => number} ratio
-	 * @param {string} [note]
-	 */
-	const perTeam = (id, what, threshold, ratio, note) =>
+	const pairs: Pair[] = [];
+	const perTeam = (
+		id: string,
+		what: string,
+		threshold: number,
+		ratio: (team: Team) => number,
+		note?: string
+	) =>
 		pairs.push({
 			id,
 			what,
@@ -420,12 +446,11 @@ export async function audit(root = REPO) {
 			note,
 			results: teams.map((team) => ({ team: team.id, ratio: ratio(team) }))
 		});
-	/** @param {string} id @param {string} what @param {number} threshold @param {number} ratio */
-	const fixed = (id, what, threshold, ratio) =>
+	const fixed = (id: string, what: string, threshold: number, ratio: number) =>
 		pairs.push({ id, what, threshold, results: [{ team: '', ratio }] });
 
-	/** @param {[string, string]} gradient @param {number} t @returns {Rgb} */
-	const stop = (gradient, t) => over(parseHex(gradient[1]), t, parseHex(gradient[0]));
+	const stop = (gradient: readonly [string, string], t: number): Rgb =>
+		over(parseHex(gradient[1]), t, parseHex(gradient[0]));
 
 	// ---- the card ----
 
@@ -436,12 +461,11 @@ export async function audit(root = REPO) {
 	const watermark = Number(src.capture(CARD, /\bopacity-\[([\d.]+)\]/));
 	const minCard = src.optional(TABLE, /\.card-slot \{[^}]*?min-width:\s*([\d.]+rem)/s);
 	const maxCard = src.capture(TABLE, /max-width:\s*(?:max\([^,]+,\s*)?min\(([\d.]+rem)/);
-	/** @type {[number, number]} */
-	const widths = [minCard ? px(minCard, 0) : NARROWEST_CARD_PX, px(maxCard, 0)];
+	const widths: [number, number] = [minCard ? px(minCard, 0) : NARROWEST_CARD_PX, px(maxCard, 0)];
 	const BORDER = 2;
 
-	/** One arbitrary-value utility out of a class list. @param {string} classes @param {string} prefix */
-	const arbitrary = (classes, prefix) => {
+	/** One arbitrary-value utility out of a class list. */
+	const arbitrary = (classes: string, prefix: string): string => {
 		const found = classes.split(/\s+/).find((c) => c.startsWith(prefix + '-[') && c.endsWith(']'));
 		if (!found) throw new Error('No ' + prefix + '-[…] in "' + classes + '"');
 		return found.slice(prefix.length + 2, -1);
@@ -469,10 +493,8 @@ export async function audit(root = REPO) {
 
 	/**
 	 * A wrapping caption's possible boxes: one per line count it could come to.
-	 * @param {ReturnType<typeof textBox>} box @param {{ em: number, chars: number }} longest
-	 * @param {string} padding @param {number} cardPx
 	 */
-	const caption = (box, longest, padding, cardPx) => {
+	const caption = (box: TextBox, longest: Measure, padding: string, cardPx: number): Box[] => {
 		const font = px(box.size, cardPx);
 		const width = cardPx - 2 * BORDER - 2 * px(padding, cardPx) + 2 * px(box.outdent, cardPx, font);
 		const most = linesFor(longest, font, px(box.tracking, cardPx, font), width);
@@ -482,8 +504,7 @@ export async function audit(root = REPO) {
 			width
 		}));
 	};
-	/** @param {ReturnType<typeof textBox>} box @param {number} cardPx */
-	const numeral = (box, cardPx) => {
+	const numeral = (box: TextBox, cardPx: number): Box[] => {
 		const font = px(box.size, cardPx);
 		return [
 			{ lead: px(box.marginTop, cardPx, font), height: font * box.leading, width: NUMBER_EM * font }
@@ -525,8 +546,7 @@ export async function audit(root = REPO) {
 	const position = textBox(positionClasses);
 	const verdict = textBox(verdictClasses);
 
-	/** @param {boolean} pictured */
-	const backFace = (pictured) =>
+	const backFace = (pictured: boolean) =>
 		layOut({
 			angle: backAngle,
 			widths,
@@ -563,8 +583,7 @@ export async function audit(root = REPO) {
 	// it higher up the card.
 	const back = backFace(true);
 	const backBare = backFace(false);
-	/** @param {string} key */
-	const backStop = (key) => Math.min(back.get(key) ?? 1, backBare.get(key) ?? 1);
+	const backStop = (key: string) => Math.min(back.get(key) ?? 1, backBare.get(key) ?? 1);
 
 	const stops = {
 		'front name': front.get('name') ?? 0,
@@ -575,28 +594,27 @@ export async function audit(root = REPO) {
 		'back position': backStop('position')
 	};
 
-	/** The smallest a line is drawn, across the card's widths. @param {ReturnType<typeof textBox>} box */
-	const smallest = (box) => Math.min(px(box.size, widths[0]), px(box.size, widths[1]));
-	/** @param {ReturnType<typeof textBox>} box */
-	const need = (box) => (isLarge(smallest(box), box.weight) ? LARGE : TEXT);
-	/** @param {ReturnType<typeof textBox>} box */
-	const sized = (box) =>
+	/** The smallest a line is drawn, across the card's widths. */
+	const smallest = (box: TextBox) => Math.min(px(box.size, widths[0]), px(box.size, widths[1]));
+	const need = (box: TextBox) => (isLarge(smallest(box), box.weight) ? LARGE : TEXT);
+	const sized = (box: TextBox) =>
 		`${smallest(box).toFixed(1)}px${box.weight >= 700 ? ' bold' : ''} at its smallest`;
 
 	/**
 	 * A line on the card front: white at some opacity, over an optional dark
 	 * scrim, over the gradient with the watermark at its whitest.
-	 * @param {'name' | 'number' | 'prompt'} key @param {string} classes
 	 */
-	const frontRatio = (key, classes) => {
+	const frontRatio = (key: 'name' | 'number' | 'prompt', classes: string) => {
 		const utility = colorUtility(classes, 'text');
 		const t = front.get(key) ?? 0;
-		return (/** @type {{ colors: any }} */ team) => {
+		return (team: Team) => {
 			const under = over(WHITE, watermark, stop(team.colors.lightGradient, t));
 			// Either the class says how opaque the text is, or the palette does.
 			const ink = utility
 				? { alpha: color(utility)[1], scrim: 0 }
 				: teamColors.frontInk(team.colors)[key];
+			// Measuring against a guess would pass whatever the palette says.
+			if (!ink) throw new Error(`src/lib/team-colors.ts gives no front ink for "${key}"`);
 			const behind = over(BLACK, ink.scrim, under);
 			return contrast(over(WHITE, ink.alpha, behind), behind);
 		};
@@ -620,10 +638,9 @@ export async function audit(root = REPO) {
 		frontRatio('prompt', promptClasses)
 	);
 
-	/** @param {string} key @param {Rgb | ((team: any) => Rgb)} ink @param {boolean} [watermarked] */
-	const backRatio = (key, ink, watermarked = false) => {
+	const backRatio = (key: string, ink: Rgb | ((team: Team) => Rgb), watermarked = false) => {
 		const t = backStop(key);
-		return (/** @type {{ colors: any }} */ team) => {
+		return (team: Team) => {
 			const under = stop(team.colors.darkGradient, t);
 			return contrast(
 				typeof ink === 'function' ? ink(team) : ink,
@@ -631,8 +648,8 @@ export async function audit(root = REPO) {
 			);
 		};
 	};
-	const primary = (/** @type {{ colors: any }} */ team) => parseHex(team.colors.primary);
-	const gray = (/** @type {string} */ classes) => {
+	const primary = (team: Team) => parseHex(team.colors.primary);
+	const gray = (classes: string) => {
 		const utility = colorUtility(classes, 'text');
 		if (!utility) throw new Error(`No text colour in "${classes}"`);
 		return color(utility)[0];
@@ -656,8 +673,7 @@ export async function audit(root = REPO) {
 		backRatio('position', gray(positionClasses))
 	);
 
-	/** @param {string} classes */
-	const pill = (classes) => {
+	const pill = (classes: string) => {
 		const fg = colorUtility(classes, 'text');
 		const bg = colorUtility(classes, 'bg');
 		if (!fg || !bg) throw new Error(`No colours in "${classes}"`);
@@ -684,16 +700,16 @@ export async function audit(root = REPO) {
 	const HOME = 'src/routes/[[lang=locale]]/+page.svelte';
 	const LAYOUT = 'src/routes/+layout.svelte';
 
-	/** A named colour, opaque. @param {string} classes @param {'text' | 'bg' | 'border'} prefix */
-	const solid = (classes, prefix) => {
+	/** A named colour, opaque. */
+	const solid = (classes: string, prefix: 'text' | 'bg' | 'border'): Rgb => {
 		const utility = colorUtility(classes, prefix);
 		if (!utility) throw new Error(`No ${prefix} colour in "${classes}"`);
 		const [rgb, alpha] = color(utility);
 		if (alpha !== 1) throw new Error(`Expected an opaque ${prefix} colour in "${classes}"`);
 		return rgb;
 	};
-	/** A translucent utility over a surface. @param {string} classes @param {Rgb} surface */
-	const tinted = (classes, surface) => {
+	/** A translucent utility over a surface. */
+	const tinted = (classes: string, surface: Rgb): Rgb => {
 		const utility = colorUtility(classes, 'bg');
 		if (!utility) throw new Error(`No background in "${classes}"`);
 		const [rgb, alpha] = color(utility);
@@ -741,12 +757,14 @@ export async function audit(root = REPO) {
 
 	// ---- text no team colours ----
 
-	/**
-	 * @param {string} id @param {string} what @param {string} file @param {RegExp} pattern
-	 * @param {Rgb} surface @param {number} [threshold]
-	 */
-	const text = (id, what, file, pattern, surface, threshold = TEXT) =>
-		fixed(id, what, threshold, contrast(solid(src.capture(file, pattern), 'text'), surface));
+	const text = (
+		id: string,
+		what: string,
+		file: string,
+		pattern: RegExp,
+		surface: Rgb,
+		threshold = TEXT
+	) => fixed(id, what, threshold, contrast(solid(src.capture(file, pattern), 'text'), surface));
 
 	const ERROR = 'src/routes/+error.svelte';
 	const PRIVACY = 'src/routes/[[lang=locale]]/privacy/+page.svelte';
@@ -862,7 +880,6 @@ export async function audit(root = REPO) {
 
 	// The palette sizes its colours for points of the gradient it states. If
 	// the card's layout now reaches an earlier one, a pass above is luck.
-	/** @type {Record<string, number> | undefined} */
 	const assumed = teamColors.CARD_STOPS;
 	const outgrown = Object.entries({
 		name: stops['front name'],
@@ -885,9 +902,8 @@ export async function audit(root = REPO) {
 	return { pairs, failures, outgrown, watermarkNote, stops };
 }
 
-/** @param {Awaited<ReturnType<typeof audit>>} report @param {boolean} verbose */
-export function format(report, verbose = false) {
-	const lines = [];
+export function format(report: Report, verbose = false): string {
+	const lines: string[] = [];
 	for (const pair of report.pairs) {
 		const failed = pair.results
 			.filter((r) => r.ratio < pair.threshold)

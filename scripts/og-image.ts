@@ -1,5 +1,5 @@
 /**
- * Usage: `node scripts/og-image.mjs` — renders the link-preview image and the
+ * Usage: `node scripts/og-image.ts` — renders the link-preview image and the
  * PNG icons into static/, and leaves a copy of the preview in the OS temp dir.
  *
  * The images are committed, not built: this only needs running again when the
@@ -44,7 +44,7 @@ const ICON_SLATE = '#0f172a';
 const icon = readFileSync(join(ROOT, 'src/lib/assets/favicon.svg'), 'utf8');
 
 /** A font from a @fontsource package, as a data: URL the page can load offline. */
-function font(pkg, file) {
+function font(pkg: string, file: string): string {
 	const bytes = readFileSync(join(ROOT, 'node_modules/@fontsource', pkg, 'files', file));
 	return `url(data:font/woff2;base64,${bytes.toString('base64')}) format('woff2')`;
 }
@@ -139,24 +139,31 @@ const previewPage = `<!doctype html>
  * rounding leaves clear: iOS masks a home-screen icon itself, and shows black
  * wherever the image is transparent.
  */
-const iconPage = (square) => `<!doctype html>
+const iconPage = (square: boolean) => `<!doctype html>
 <html><head><style>
 	* { margin: 0; }
 	html, body { width: 100vw; height: 100vh; background: ${square ? ICON_SLATE : 'transparent'}; }
 	svg { display: block; width: 100vw; height: 100vh; }
 </style></head><body>${icon}</body></html>`;
 
+/** The little of sharp used here: it isn't a dependency, so it brings no types. */
+type Sharp = (input: Buffer) => {
+	png(options: { palette: boolean; colours: number; effort: number; compressionLevel: number }): {
+		toBuffer(): Promise<Buffer>;
+	};
+};
+
 /**
  * sharp is not a dependency of this project, but pnpm's store has it (other
  * tools bring it in). Used when found, to quantize the PNGs to a palette;
  * without it the screenshots are written as Chromium made them.
  */
-function findSharp() {
+function findSharp(): Sharp | null {
 	const store = join(ROOT, 'node_modules/.pnpm');
 	try {
 		const entry = readdirSync(store).find((name) => name.startsWith('sharp@'));
 		if (!entry) return null;
-		return createRequire(import.meta.url)(join(store, entry, 'node_modules/sharp'));
+		return createRequire(import.meta.url)(join(store, entry, 'node_modules/sharp')) as Sharp;
 	} catch {
 		return null;
 	}
@@ -164,7 +171,7 @@ function findSharp() {
 
 const sharp = findSharp();
 
-async function write(path, png, { colours }) {
+async function write(path: string, png: Buffer, { colours }: { colours: number }) {
 	const out = sharp
 		? await sharp(png).png({ palette: true, colours, effort: 10, compressionLevel: 9 }).toBuffer()
 		: png;
@@ -177,7 +184,7 @@ try {
 	const context = await browser.newContext({ deviceScaleFactor: 1 });
 	const page = await context.newPage();
 
-	async function shoot(html, width, height, omitBackground = false) {
+	async function shoot(html: string, width: number, height: number, omitBackground = false) {
 		await page.setViewportSize({ width, height });
 		await page.setContent(html);
 		await page.evaluate(() => document.fonts.ready);

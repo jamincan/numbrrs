@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 # A newer push to a pull request makes the older run pointless. Runs on master
-# are left to finish: scripts/deploy.mjs refuses a commit whose run did not
+# are left to finish: scripts/deploy.ts refuses a commit whose run did not
 # succeed, and a cancelled run is not a success.
 concurrency:
   group: ci-${{ github.ref }}
@@ -45,6 +45,13 @@ jobs:
       - run: pnpm run check
 
       - run: pnpm run cf:check
+
+      # Both Workers bundled as a deploy would bundle them: a type check passes
+      # code that wrangler cannot build.
+      - run: pnpm run cf:build
+
+      # The migrations in drizzle/ agree with each other and with schema.ts.
+      - run: pnpm run db:check
 
       - run: pnpm run test
 

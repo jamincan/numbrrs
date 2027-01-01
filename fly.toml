@@ -5,6 +5,11 @@ primary_region = 'yyz'
 # fetch may block for 8s), so a deploy would cut those requests off. This has to
 # stay above SHUTDOWN_TIMEOUT below, or the server is killed mid-drain anyway.
 kill_timeout = '15s'
+# A spill-over for brief spikes in memory use on a 256MB machine: slow for a
+# moment rather than killed and restarted. Swap is disk, so a machine that lives
+# in it is too small, not saved; /api/status reports memory in use (rssBytes)
+# to tell the two apart.
+swap_size_mb = 512
 
 [build]
 
@@ -39,8 +44,13 @@ kill_timeout = '15s'
   # down. Sized for a shared-cpu-1x/256MB machine serving lightweight SSR;
   # revisit alongside any [[vm]] change. See docs/hosting.md's "Where it
   # breaks" section.
+  #
+  # Counted in requests, not connections: requests in flight are what use
+  # memory, and Cloudflare holds connections open between them, so a count of
+  # connections would also count idle ones. Fly recommends requests for web
+  # services, since its proxy can then pool connections to the app.
   [http_service.concurrency]
-    type = 'connections'
+    type = 'requests'
     soft_limit = 20
     hard_limit = 25
 

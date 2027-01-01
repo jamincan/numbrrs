@@ -8,34 +8,35 @@
  * commit at the tip of origin/master and CI passed for that commit, then checks
  * that what came up is actually serving.
  *
- * Plain Node with no dependencies, and no shell in between: git, gh and flyctl
- * are run directly, so it behaves the same from PowerShell and Git Bash.
+ * Plain Node (which runs the TypeScript directly) with no dependencies, and no shell in between: git, gh and flyctl
+ * are run directly, so it behaves the same from PowerShell and Git Bash. The
+ * checks before deploying are shared with the Workers' deploy: see
+ * release-checks.ts.
  */
-import { spawnSync } from 'node:child_process';
 import https from 'node:https';
+import { FLY_HOSTNAME, HEALTH_PATH, SITE_ORIGIN } from '#lib/site.ts';
+import { read, refuse, requireReleasable, run } from './release-checks.ts';
 
-const BRANCH = 'master';
-const WORKFLOW = 'ci.yml';
-const SITE = 'https://numbrrs.app';
+const SITE = SITE_ORIGIN;
 // Fly's own hostname, which reaches the app without passing through Cloudflare.
-const ORIGIN = 'https://numbrrs.fly.dev';
+const ORIGIN = `https://${FLY_HOSTNAME}`;
 
-/**
- * @typedef {object} SmokeCheck
- * @property {string} url
- * @property {number} status
- * @property {string} [location] the Location header the answer must carry
- * @property {string} [host] sent as the Host header in place of the URL's own
- */
+interface SmokeCheck {
+	url: string;
+	status: number;
+	/** The Location header the answer must carry. */
+	location?: string | undefined;
+	/** Sent as the Host header in place of the URL's own. */
+	host?: string;
+}
 
-/** @type {SmokeCheck[]} */
-const SMOKE_CHECKS = [
-	{ url: `${SITE}/api/health`, status: 200 },
+const SMOKE_CHECKS: SmokeCheck[] = [
+	{ url: `${SITE}${HEALTH_PATH}`, status: 200 },
 	{ url: `${SITE}/`, status: 200 },
 	{ url: `${SITE}/game/nhl/TOR`, status: 200 },
 	// The one thing Fly's hostname still answers itself: its own health check
 	// and the uptime probe ask there.
-	{ url: `${ORIGIN}/api/health`, status: 200 },
+	{ url: `${ORIGIN}${HEALTH_PATH}`, status: 200 },
 	// Everything else on it is sent to the site's hostname, where Cloudflare
 	// Access guards /admin. A 200 here means ADMIN_DIRECT has been left on.
 	{ url: `${ORIGIN}/admin`, status: 308, location: `${SITE}/admin` },
@@ -49,76 +50,12 @@ const SMOKE_DEADLINE_MS = 60_000;
 const SMOKE_INTERVAL_MS = 5_000;
 const SMOKE_REQUEST_TIMEOUT_MS = 10_000;
 
-/**
- * @param {string} message
- * @returns {never}
- */
-function refuse(message) {
-	console.error(`\ndeploy: ${message}`);
-	process.exit(1);
-}
-
-/**
- * Run a command and return what it printed. Any failure ends the deploy: every
- * call here is a precondition, and a check that could not be made has not passed.
- * @param {string} command
- * @param {string[]} args
- */
-function read(command, args) {
-	const result = spawnSync(command, args, { encoding: 'utf8' });
-	if (result.error) refuse(`could not run ${command}: ${result.error.message}`);
-	if (result.status !== 0) {
-		refuse(`\`${command} ${args.join(' ')}\` failed:\n${(result.stderr || result.stdout).trim()}`);
-	}
-	// Only the end: `git status --porcelain` lines start with a significant space.
-	return result.stdout.trimEnd();
-}
-
-/**
- * Run a command with its output going straight to the terminal.
- * @param {string} command
- * @param {string[]} args
- * @returns {number} its exit code
- */
-function run(command, args) {
-	const result = spawnSync(command, args, { stdio: 'inherit' });
-	if (result.error) refuse(`could not run ${command}: ${result.error.message}`);
-	return result.status ?? 1;
-}
-
-/**
- * The CI run for a commit on master, newest first if it was run more than once.
- * Limited to push runs on the branch: a pull request's run can carry the same
- * commit hash while having tested it merged into a different base.
- * @param {string} sha
- * @returns {{ databaseId: number, status: string, conclusion: string | null } | undefined}
- */
-function ciRun(sha) {
-	const out = read('gh', [
-		'run',
-		'list',
-		'--workflow',
-		WORKFLOW,
-		'--commit',
-		sha,
-		'--branch',
-		BRANCH,
-		'--event',
-		'push',
-		'--json',
-		'databaseId,status,conclusion'
-	]);
-	return JSON.parse(out)[0];
-}
-
-/** @param {number} ms */
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * What a check expects, as one line.
- * @param {SmokeCheck} check
  */
-function describeCheck(check) {
+function describeCheck(check: SmokeCheck): string {
 	return [
 		`${check.status}  ${check.url}`,
 		check.host ? ` (Host: ${check.host})` : '',
@@ -130,11 +67,10 @@ function describeCheck(check) {
  * One request, answered as it came. `https.request` rather than `fetch`,
  * because it never follows a redirect — which is an answer in its own right,
  * not something to follow to a 200 somewhere else — and because it will send a
- * Host header that differs from the URL, which `fetch` refuses to.
- * @param {SmokeCheck} check
- * @returns {Promise<string>} what came back, in the form `describeCheck` gives what should
+ * Host header that differs from the URL, which `fetch` refuses to. Returns
+ * what came back, in the form `describeCheck` gives what should.
  */
-function answerTo(check) {
+function answerTo(check: SmokeCheck): Promise<string> {
 	const { hostname } = new URL(check.url);
 	return new Promise((resolve) => {
 		const request = https.request(
@@ -174,10 +110,10 @@ function answerTo(check) {
 }
 
 /**
- * Ask each URL until it gives the answer it should, or time runs out.
- * @returns {Promise<{ check: SmokeCheck, got: string }[]>} the checks still failing
+ * Ask each URL until it gives the answer it should, or time runs out. Returns
+ * the checks still failing.
  */
-async function smokeCheck() {
+async function smokeCheck(): Promise<{ check: SmokeCheck; got: string }[]> {
 	const deadline = Date.now() + SMOKE_DEADLINE_MS;
 	let pending = SMOKE_CHECKS;
 
@@ -201,41 +137,7 @@ const unknown = args.filter((arg) => arg !== '--dry-run');
 if (unknown.length > 0)
 	refuse(`unknown argument ${unknown.join(' ')}; the only option is --dry-run`);
 
-// Untracked files count as well: the image is built from the directory, not
-// from the commit.
-const dirty = read('git', ['status', '--porcelain']);
-if (dirty) refuse(`the working tree has changes that are not committed:\n${dirty}`);
-
-const branch = read('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
-if (branch !== BRANCH) refuse(`on ${branch}; deploys go out from ${BRANCH}`);
-
-read('git', ['fetch', '--quiet', 'origin', BRANCH]);
-const sha = read('git', ['rev-parse', 'HEAD']);
-const remoteSha = read('git', ['rev-parse', `origin/${BRANCH}`]);
-if (sha !== remoteSha) {
-	refuse(
-		`HEAD (${sha.slice(0, 7)}) is not origin/${BRANCH} (${remoteSha.slice(0, 7)}); push or pull first, so that what is deployed is what CI tested`
-	);
-}
-
-let ci = ciRun(sha);
-if (!ci) {
-	refuse(
-		`no ${WORKFLOW} run found for ${sha.slice(0, 7)}; if it was only just pushed, give GitHub a moment and try again`
-	);
-}
-if (ci.status !== 'completed') {
-	console.log(`CI run ${ci.databaseId} is ${ci.status}; waiting for it...`);
-	// The exit code is not the verdict here; the run is read back below.
-	run('gh', ['run', 'watch', String(ci.databaseId), '--exit-status']);
-	ci = ciRun(sha);
-}
-if (!ci || ci.status !== 'completed' || ci.conclusion !== 'success') {
-	refuse(
-		`CI did not pass for ${sha.slice(0, 7)} (${ci ? `run ${ci.databaseId}: ${ci.conclusion ?? ci.status}` : 'run not found'}); see \`gh run view ${ci?.databaseId ?? ''} --log-failed\``
-	);
-}
-console.log(`CI run ${ci.databaseId} passed for ${sha.slice(0, 7)}.`);
+const sha = requireReleasable();
 
 // Labelled with the commit, so the image a release runs says what it was built from.
 const deployArgs = [

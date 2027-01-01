@@ -14,7 +14,10 @@ export default defineConfig({
 			// reload. Five minutes is well under how long a game sits idle in a tab,
 			// and the poll is one request for a few bytes.
 			version: { pollInterval: 5 * 60 * 1000 },
-			// SvelteKit hashes its own inline scripts to satisfy script-src.
+			// SvelteKit hashes its own inline scripts to satisfy script-src. Hashes,
+			// not nonces: the edge cache serves one copy of a page to everyone for
+			// hours, and a nonce everyone has been sent protects nothing. A hash
+			// belongs to the script's text, so a cached copy is as safe as a fresh one.
 			// unsafe-inline is scoped to style-src-attr only: the team-color theming
 			// is inline style attributes throughout, but nothing needs an injected
 			// <style> element, so style-src-elem stays at style-src's default of
@@ -23,6 +26,7 @@ export default defineConfig({
 			// of the directives that does not inherit from default-src: left off,
 			// an injected <form> could post anywhere.
 			csp: {
+				mode: 'hash',
 				directives: {
 					'default-src': ['self'],
 					'script-src': ['self'],

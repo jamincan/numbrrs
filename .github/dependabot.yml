@@ -6,6 +6,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Three days before a new version is proposed, matching minimumReleaseAge in
+    # pnpm-workspace.yaml. Security updates are not held back.
+    cooldown:
+      default-days: 3
     # Minor and patch updates arrive as two pull requests a week, split the way
     # the image is: what ships to Fly, and what only builds and tests it. Majors
     # match neither group, so each gets a pull request of its own to be read.

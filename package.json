@@ -20,9 +20,13 @@
 		"test:watch": "vitest",
 		"test:e2e": "playwright test",
 		"cf:check": "tsc --noEmit -p cloudflare/tsconfig.json",
-		"cf:deploy": "wrangler deploy && echo Reminder: this deploy reset every route to fail closed. Set each one back to fail open in the Cloudflare dashboard.",
-		"cf:deploy:uptime": "wrangler deploy -c wrangler.uptime.toml",
-		"deploy": "node scripts/deploy.mjs"
+		"cf:build": "wrangler deploy --dry-run --outdir .wrangler/dry-run && wrangler deploy --dry-run --outdir .wrangler/dry-run-uptime -c wrangler.uptime.toml",
+		"cf:deploy": "node scripts/cf-deploy.ts cache",
+		"cf:deploy:uptime": "node scripts/cf-deploy.ts uptime",
+		"db:generate": "drizzle-kit generate",
+		"db:check": "drizzle-kit check && node scripts/db-check.ts",
+		"og-image": "node scripts/og-image.ts",
+		"deploy": "node scripts/deploy.ts"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^5.20261227.1",
