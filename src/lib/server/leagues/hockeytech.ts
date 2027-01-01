@@ -1,21 +1,25 @@
 import { z } from 'zod';
 import type { LeagueId } from '#lib/leagues.ts';
-import { fetchWithTimeout } from './http';
+import { checkStatus, fetchWithTimeout, readJson } from './http.ts';
 import {
-	FeedSchemaError,
 	imageUrlSchema,
 	parseFeed,
 	playerNameSchema,
 	positionSchema,
+	rosterFailure,
 	sweaterNumber,
 	TEAM_CODE,
 	teamNameSchema
-} from './validate';
-import type { LeagueAdapter, LeaguePlayer, LeagueTeam, RosterResult } from './types';
+} from './validate.ts';
+import type { LeagueAdapter, LeaguePlayer, LeagueTeam, RosterResult } from './types.ts';
 
 // HockeyTech/LeagueStat hosts the feeds for several leagues (PWHL, the three
 // CHL leagues, AHL, ECHL, USHL...) behind one API shape: every league gets a
 // client_code and a key, both published by the leagues' own sites.
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null;
+}
+
 const FEED_BASE = 'https://lscluster.hockeytech.com/feed/index.php';
 
 // HockeyTech position strings, normalized to the app's canonical codes. The CHL
@@ -291,8 +295,6 @@ interface SeasonTeams {
 	teams: HockeyTechTeam[];
 }
 
-const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 export function createHockeyTechAdapter(config: HockeyTechConfig): LeagueAdapter {
 	const label = config.id.toUpperCase();
 	const teamName = config.teamName ?? ((t: HockeyTechTeam) => t.name);
@@ -315,11 +317,11 @@ export function createHockeyTechAdapter(config: HockeyTechConfig): LeagueAdapter
 		schema: z.ZodType<T>
 	): Promise<T> {
 		const res = await fetchWithTimeout(feedUrl(params));
-		if (!res.ok) {
-			throw new Error(`${label} feed ${params.view} failed: ${res.status}`);
-		}
-		const data = await res.json();
-		const value = data?.SiteKit?.[field];
+		checkStatus(res, `${label} feed ${params.view}`);
+		// Each feed's own schema checks what is inside; this only finds it.
+		const data = await readJson(res);
+		const siteKit = isRecord(data) && isRecord(data.SiteKit) ? data.SiteKit : undefined;
+		const value = siteKit?.[field];
 		if (value == null) {
 			throw new Error(`${label} feed ${params.view} returned no ${field}`);
 		}
@@ -406,12 +408,9 @@ export function createHockeyTechAdapter(config: HockeyTechConfig): LeagueAdapter
 			try {
 				await fetchSeasonTeams();
 			} catch (err) {
-				if (err instanceof FeedSchemaError) {
-					console.error(err.message);
-					return { ok: false, reason: 'invalid', detail: err.message };
-				}
-				console.error(`Failed to load ${label} roster params:`, err);
-				return { ok: false, reason: 'transient', detail: errorMessage(err) };
+				const failure = rosterFailure(err);
+				console.error(`${label} roster params (${failure.reason}): ${failure.detail}`);
+				return failure;
 			}
 			params = rosterParams.get(team.code);
 		}
@@ -437,12 +436,9 @@ export function createHockeyTechAdapter(config: HockeyTechConfig): LeagueAdapter
 					rosterSchema
 				);
 			} catch (err) {
-				if (err instanceof FeedSchemaError) {
-					console.error(err.message);
-					return { ok: false, reason: 'invalid', detail: err.message };
-				}
-				console.error(`Failed to fetch ${label} roster for ${team.code}:`, err);
-				return { ok: false, reason: 'transient', detail: errorMessage(err) };
+				const failure = rosterFailure(err);
+				console.error(`${label} roster ${team.code} (${failure.reason}): ${failure.detail}`);
+				return failure;
 			}
 
 			const unreadable = entries.filter((e) => e.unreadable === true).length;

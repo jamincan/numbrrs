@@ -1,16 +1,18 @@
-import { getDb, type Player } from '../db';
-import { teams, players, syncState } from '../db/schema';
+import { getDb, type Player } from '#lib/server/db/index.ts';
+import { teams, players, syncState } from '#lib/server/db/schema.ts';
 import { and, count, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
-import { reportError } from '../alerts';
-import { queuePurge } from '../edge-purge';
+import { reportError, type SyncScope } from '#lib/server/alerts.ts';
+import { rosterKey, teamListKey, type SyncKey } from '#lib/server/db/sync-keys.ts';
+import { queuePurge } from '#lib/server/edge-purge.ts';
 import { HOME_TAG, teamTag } from '#lib/edge-cache.ts';
 import { LEAGUE_IDS, teamDbId, type LeagueId } from '#lib/leagues.ts';
 import { rosterOrder } from '#lib/game.ts';
-import { nhlAdapter } from './nhl';
-import { pwhlAdapter } from './pwhl';
-import { ohlAdapter, qmjhlAdapter, whlAdapter } from './chl';
-import { inBackoff, type FailureState } from './backoff';
-import type { LeagueAdapter, LeaguePlayer, LeagueTeam } from './types';
+import { nhlAdapter } from './nhl.ts';
+import { pwhlAdapter } from './pwhl.ts';
+import { ohlAdapter, qmjhlAdapter, whlAdapter } from './chl.ts';
+import { PERMANENT_FAILURE_COUNT, inBackoff, type FailureState } from './backoff.ts';
+import type { LeagueAdapter, LeaguePlayer, LeagueTeam } from './types.ts';
+import { messageOf, stackOf } from '#lib/errors.ts';
 
 /**
  * Keyed by league rather than listed, so a league added to `LEAGUES` without
@@ -31,9 +33,37 @@ const ADAPTERS = LEAGUE_IDS.map((id) => ADAPTERS_BY_ID[id]);
  * own — a roster when someone opens that team, a list when someone opens the
  * home page, and either by the hourly sweep once it is past its TTL.
  * Freshness lives in the database, so a restart doesn't re-fetch everything.
+ *
+ * `ROSTER_TTL` is the middle of a spread: see `rosterTtl`.
  */
 export const ROSTER_TTL = 12 * 60 * 60 * 1000;
 const TEAM_LIST_TTL = 24 * 60 * 60 * 1000;
+
+/**
+ * How far either side of `ROSTER_TTL` a team's roster may fall due. Teams
+ * synced together (after a deploy, a full sync, or a cold start) would
+ * otherwise all fall due at the same sweep, every twelve hours, for good. With
+ * an hourly sweep, the spread sends each one to the sweep twelve or thirteen
+ * hours on, so a group drifts apart instead of arriving together.
+ */
+export const ROSTER_TTL_SPREAD = 30 * 60 * 1000;
+
+/**
+ * How long this team's roster stays fresh after this sync: somewhere in
+ * `ROSTER_TTL` ± `ROSTER_TTL_SPREAD`. Worked out from the team and the time
+ * it synced rather than drawn at random, so every caller of `isRosterStale`
+ * gets the same answer for the same sync, and the next sync gets a new one.
+ */
+export function rosterTtl(id: string, syncedAt: number): number {
+	// FNV-1a: small, and spreads neighbouring inputs well enough for this.
+	let hash = 0x811c9dc5;
+	for (const char of `${id}@${syncedAt}`) {
+		hash ^= char.charCodeAt(0);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	const unit = (hash >>> 0) / 2 ** 32;
+	return ROSTER_TTL + Math.round((unit * 2 - 1) * ROSTER_TTL_SPREAD);
+}
 
 /**
  * Longest a page load waits on data it can't render without. Past this it
@@ -47,8 +77,8 @@ const FULL_SYNC_DELAY = 400;
 
 /**
  * How often the background sweep looks for stale data, and how long after boot
- * it first does. Hourly against a 12-hour roster TTL means no roster is ever
- * more than ~13 hours old, visited or not. The initial delay keeps a fresh
+ * it first does. Hourly against a roster TTL of at most 12½ hours means no
+ * roster is ever more than ~13½ hours old, visited or not. The initial delay keeps a fresh
  * deploy from opening with a hundred upstream requests while it is still
  * answering its first health checks.
  */
@@ -64,10 +94,42 @@ const SWEEP_INITIAL_DELAY = 60 * 1000;
 const RETRY_DELAY = 1000;
 const MAX_RETRY_DELAY = 15_000;
 
-/** The `sync_state` key for a league's team list. */
-export const teamListKey = (league: string) => `teams:${league}`;
-const rosterKey = (dbId: string) => `roster:${dbId}`;
+/**
+ * Longest a league's rate limit pauses it. A Retry-After asks for the whole
+ * API to be left alone, not one team's page, so it holds every roster request
+ * to that league; an hour bounds what a mistaken header can cost.
+ */
+const MAX_LEAGUE_PAUSE = 60 * 60 * 1000;
+
+/**
+ * Consecutive roster failures after which a sweep or full sync leaves a league
+ * for the rest of its walk. A league that is down fails every team the same
+ * way, and walking all of them costs the upstream a request or two per team,
+ * and the walk up to twenty seconds per team if the feed hangs, to learn
+ * nothing the first three didn't say.
+ */
+const LEAGUE_FAILURE_LIMIT = 3;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * When each league's rate limit lifts, from the last Retry-After it sent. In
+ * memory: a restart forgets it, which costs at most one more refused request.
+ */
+const leaguePausedUntil = new Map<LeagueId, number>();
+
+function leaguePaused(league: LeagueId): boolean {
+	return (leaguePausedUntil.get(league) ?? 0) > Date.now();
+}
+
+function pauseLeague(league: LeagueId, ms: number): void {
+	leaguePausedUntil.set(league, Date.now() + Math.min(ms, MAX_LEAGUE_PAUSE));
+}
+
+/** Lift every league's rate-limit pause. For tests, which share this module. */
+export function resetLeaguePauses(): void {
+	leaguePausedUntil.clear();
+}
 
 // Work in progress, keyed so concurrent callers join a running sync instead of
 // starting a second one. Jobs never reject; failures are logged and leave the
@@ -75,34 +137,51 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const inFlight = new Map<string, Promise<void>>();
 
 /**
- * Sync keys are per team (`roster:nhl:TOR`); alerts want per league. When an
- * upstream goes down every one of its teams fails the same way, and 101
- * separate alerts is a worse signal than one that says it happened 101 times.
+ * The alert scope for a sync of one kind in one league. Sync keys are per team
+ * (`roster:nhl:TOR`); alerts are per league, because when an upstream goes
+ * down every one of its teams fails the same way, and 101 separate alerts is a
+ * worse signal than one that says it happened 101 times.
  */
-function alertScope(key: string): string {
-	return `sync:${key.split(':').slice(0, 2).join(':')}`;
+function syncScope(kind: 'teams' | 'roster', league: LeagueId): SyncScope {
+	return `sync:${kind}:${league}`;
 }
 
-export function once(key: string, run: () => Promise<void>): Promise<void> {
+/**
+ * Run a sync unless one under the same key is already running, in which case
+ * join it. A throw is reported under `scope`.
+ */
+export function once(key: SyncKey, scope: SyncScope, run: () => Promise<void>): Promise<void> {
 	const existing = inFlight.get(key);
 	if (existing) return existing;
 
 	const job = run()
-		.catch((err) => {
+		.catch((err: unknown) => {
 			// Discarding the fingerprint reportError hands back: nothing here has a
 			// visitor to show it to, and the sync failure is already on the
 			// dashboard under it.
 			reportError({
 				source: 'sync',
-				message: `Sync failed: ${err instanceof Error ? err.message : String(err)}`,
-				stack: err instanceof Error ? err.stack : `key: ${key}`,
-				route: alertScope(key),
+				message: `Sync failed: ${messageOf(err)}`,
+				stack: stackOf(err) ?? `key: ${key}`,
+				route: scope,
 				error: err
 			});
 		})
 		.finally(() => inFlight.delete(key));
 	inFlight.set(key, job);
 	return job;
+}
+
+/** Refresh a league's team list, or join the refresh already running. */
+function syncTeamListOnce(adapter: LeagueAdapter): Promise<void> {
+	return once(teamListKey(adapter.id), syncScope('teams', adapter.id), () => syncTeamList(adapter));
+}
+
+/** Refresh a team's roster, or join the refresh already running. */
+function syncRosterOnce(adapter: LeagueAdapter, team: LeagueTeam): Promise<void> {
+	return once(rosterKey(adapter.id, team.code), syncScope('roster', adapter.id), () =>
+		syncRoster(adapter, team)
+	);
 }
 
 export function withTimeout(work: Promise<void>, ms: number): Promise<void> {
@@ -115,7 +194,7 @@ function backingOff(state: FailureState | undefined): boolean {
 }
 
 /** Record a success: refresh the timestamp and forget any failure streak. */
-function markSynced(key: string) {
+function markSynced(key: SyncKey) {
 	const db = getDb();
 	const syncedAt = Date.now();
 	db.insert(syncState)
@@ -130,15 +209,19 @@ function markSynced(key: string) {
 /**
  * Record a failure, extending the streak. `syncedAt` is 0 for a key that has
  * never succeeded — see the schema comment; nothing reads it as a real time.
+ *
+ * A `permanent` failure is one asking again won't fix soon, and goes straight
+ * to the longest wait (see `PERMANENT_FAILURE_COUNT`).
  */
-function markFailed(key: string) {
+function markFailed(key: SyncKey, permanent = false) {
 	const db = getDb();
 	const now = Date.now();
+	const floor = permanent ? PERMANENT_FAILURE_COUNT : 1;
 	db.insert(syncState)
-		.values({ key, syncedAt: 0, failedAt: now, failureCount: 1 })
+		.values({ key, syncedAt: 0, failedAt: now, failureCount: floor })
 		.onConflictDoUpdate({
 			target: syncState.key,
-			set: { failedAt: now, failureCount: sql`${syncState.failureCount} + 1` }
+			set: { failedAt: now, failureCount: sql`max(${syncState.failureCount} + 1, ${floor})` }
 		})
 		.run();
 }
@@ -148,7 +231,7 @@ function markFailed(key: string) {
  * freshness is recorded on the teams table instead. A no-op when the key has
  * never failed, which is the common case.
  */
-function clearFailure(key: string) {
+function clearFailure(key: SyncKey) {
 	getDb()
 		.update(syncState)
 		.set({ failedAt: null, failureCount: 0 })
@@ -156,7 +239,7 @@ function clearFailure(key: string) {
 		.run();
 }
 
-function failureState(key: string): FailureState | undefined {
+function failureState(key: SyncKey): FailureState | undefined {
 	return getDb().select().from(syncState).where(eq(syncState.key, key)).get();
 }
 
@@ -167,7 +250,7 @@ function failureState(key: string): FailureState | undefined {
  * from the league again only to fail the same way. The error still propagates:
  * `once()` is what reports it.
  */
-function writeOrMarkFailed(key: string, write: () => void): void {
+function writeOrMarkFailed(key: SyncKey, write: () => void): void {
 	try {
 		write();
 	} catch (err) {
@@ -296,15 +379,32 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 	try {
 		leagueTeams = await adapter.fetchTeams();
 	} catch (err) {
-		markFailed(teamListKey(adapter.id));
+		// A league with a built-in list falls back to it only when nothing is
+		// stored, so a cold database still gets the league's teams. Over stored
+		// teams it would be a downgrade: the built-in list has no French names and
+		// can't know about a relocation, and writing it would replace the live
+		// data with it, purge every page that changed, and mark it fresh for a day.
+		const fallback = adapter.fallbackTeams?.();
+		if (!fallback || storedTeamCount(adapter.id) > 0) {
+			markFailed(teamListKey(adapter.id));
+			reportError({
+				source: 'sync',
+				message: `Failed to fetch ${adapter.id} team list; keeping existing teams`,
+				stack: stackOf(err) ?? messageOf(err),
+				route: syncScope('teams', adapter.id),
+				error: err
+			});
+			return;
+		}
+		// The cause travels in the stack, so every cause folds into one alert.
 		reportError({
 			source: 'sync',
-			message: `Failed to fetch ${adapter.id} team list`,
-			stack: err instanceof Error ? err.stack : String(err),
-			route: `sync:teams:${adapter.id}`,
+			message: `${adapter.id} team list unavailable; using the built-in list`,
+			stack: stackOf(err) ?? messageOf(err),
+			route: syncScope('teams', adapter.id),
 			error: err
 		});
-		return;
+		leagueTeams = fallback;
 	}
 	if (leagueTeams.length === 0) {
 		// Don't wipe the league over a flaky/empty response.
@@ -312,7 +412,7 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 		reportError({
 			source: 'sync',
 			message: `${adapter.id} returned no teams; skipping sync`,
-			route: `sync:teams:${adapter.id}`
+			route: syncScope('teams', adapter.id)
 		});
 		return;
 	}
@@ -347,7 +447,7 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 			source: 'sync',
 			message: `${adapter.id} team list lost more than half its teams; keeping existing teams`,
 			stack: `stored teams: ${stored}\nlisted teams: ${listed} (${leagueTeams.map((t) => t.code).join(', ')})`,
-			route: `sync:teams:${adapter.id}`
+			route: syncScope('teams', adapter.id)
 		});
 		return;
 	}
@@ -394,13 +494,23 @@ export async function syncTeamList(adapter: LeagueAdapter): Promise<void> {
 /** Refresh one team's roster. */
 export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Promise<void> {
 	const dbId = teamDbId(adapter.id, team.code);
+	const key = rosterKey(adapter.id, team.code);
 
 	let result = await adapter.fetchRoster(team);
-	if (!result.ok && result.reason === 'transient') {
-		// Worth one more attempt — waiting out the league's own retry delay when
-		// it gave one, within reason.
-		await sleep(Math.min(result.retryAfter ?? RETRY_DELAY, MAX_RETRY_DELAY));
+	// Worth one more attempt, after the league's own retry delay when it gave
+	// one, unless that delay is longer than is worth holding the sync for.
+	if (
+		!result.ok &&
+		result.reason === 'transient' &&
+		(result.retryAfter ?? RETRY_DELAY) <= MAX_RETRY_DELAY
+	) {
+		await sleep(result.retryAfter ?? RETRY_DELAY);
 		result = await adapter.fetchRoster(team);
+	}
+	// A rate limit is the league's, not this team's: every roster request to it
+	// waits until it lifts (see `leaguePaused`).
+	if (!result.ok && result.reason === 'transient' && result.retryAfter !== undefined) {
+		pauseLeague(adapter.id, result.retryAfter);
 	}
 	// An empty roster is a failure too, the same way syncTeamList treats an empty
 	// team list. A real team always has players, and the likelier cause is a feed
@@ -410,8 +520,10 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 	const reason = !result.ok ? result.reason : result.players.length === 0 ? 'empty' : null;
 	if (!result.ok || reason) {
 		// Backoff is per team, not per league: one team's roster 404ing shouldn't
-		// stop the other hundred from refreshing.
-		markFailed(rosterKey(dbId));
+		// stop the other hundred from refreshing. Only a blip climbs from the
+		// short delays; asking again soon won't change a missing team, a feed
+		// in another shape, or a roster the league hasn't filled in.
+		markFailed(key, reason !== 'transient');
 		// Alerts, though, are scoped to the league — when an upstream goes down
 		// every one of its teams fails the same way, and an outage reads better as
 		// one problem with a high count than as a hundred separate ones.
@@ -425,7 +537,7 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 			source: 'sync',
 			message: `Roster sync failed for ${adapter.id} (${reason}); keeping existing players`,
 			stack: detail ? `team: ${dbId}\n${detail}` : `team: ${dbId}`,
-			route: `sync:roster:${adapter.id}`
+			route: syncScope('roster', adapter.id)
 		});
 		return;
 	}
@@ -435,7 +547,18 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 	// Measured before the write, which is what erases the difference.
 	const changedTeams = rosterChanges(adapter.id, dbId, rosterPlayers);
 
-	writeOrMarkFailed(rosterKey(dbId), () =>
+	// Most syncs find the roster as it was. Every row already matches then (a
+	// player stored under another team would have counted as a change), so only
+	// the time it was checked needs writing.
+	if (changedTeams.length === 0) {
+		writeOrMarkFailed(key, () =>
+			getDb().update(teams).set({ rosterSyncedAt: Date.now() }).where(eq(teams.id, dbId)).run()
+		);
+		clearFailure(key);
+		return;
+	}
+
+	writeOrMarkFailed(key, () =>
 		getDb().transaction((tx) => {
 			for (const p of rosterPlayers) {
 				// Players without a sweater number are still stored (with a null
@@ -482,7 +605,7 @@ export async function syncRoster(adapter: LeagueAdapter, team: LeagueTeam): Prom
 
 	// Outside the transaction: the roster is what mattered, and a failed bit of
 	// bookkeeping shouldn't roll back a successful sync.
-	clearFailure(rosterKey(dbId));
+	clearFailure(key);
 
 	if (changedTeams.length > 0) purgeChanged(changedTeams);
 }
@@ -532,7 +655,7 @@ export async function ensureTeams(): Promise<void> {
 		// started, so there is nothing to block on.
 		if (backingOff(state.get(key))) continue;
 
-		const job = once(key, () => syncTeamList(adapter));
+		const job = syncTeamListOnce(adapter);
 		if (!known.has(adapter.id)) blocking.push(job);
 	}
 
@@ -569,10 +692,7 @@ export async function ensureTeam(league: LeagueId, code: string) {
 	// database during an outage waits the full blocking timeout, every time.
 	if (backingOff(state)) return undefined;
 
-	await withTimeout(
-		once(teamListKey(league), () => syncTeamList(adapter)),
-		BLOCKING_TIMEOUT
-	);
+	await withTimeout(syncTeamListOnce(adapter), BLOCKING_TIMEOUT);
 	return teamRow(dbId);
 }
 
@@ -595,11 +715,8 @@ export async function loadRoster(league: LeagueId, code: string): Promise<Player
 	// without it a team whose roster can't be fetched would block for up to 8s
 	// on *every* visit — and the sitemap invites a crawler to walk every team
 	// page in turn.
-	if (stale && !backingOff(failureState(rosterKey(dbId)))) {
-		await withTimeout(
-			once(rosterKey(dbId), () => syncRoster(adapter, toLeagueTeam(row))),
-			BLOCKING_TIMEOUT
-		);
+	if (stale && !leaguePaused(league) && !backingOff(failureState(rosterKey(league, code)))) {
+		await withTimeout(syncRosterOnce(adapter, toLeagueTeam(row)), BLOCKING_TIMEOUT);
 	}
 
 	// In the game's own order, not the one the rows were stored in: that is the
@@ -638,7 +755,78 @@ function hasPlayers(dbId: string): boolean {
  * leave the team's page empty until the TTL ran out.
  */
 export function isRosterStale(team: { id: string; rosterSyncedAt: number | null }): boolean {
-	return !isFresh(team.rosterSyncedAt, ROSTER_TTL) || !hasPlayers(team.id);
+	const { rosterSyncedAt } = team;
+	return (
+		rosterSyncedAt === null ||
+		!isFresh(rosterSyncedAt, rosterTtl(team.id, rosterSyncedAt)) ||
+		!hasPlayers(team.id)
+	);
+}
+
+export interface RosterFreshness {
+	teams: number;
+	/** Teams the next sweep would refresh: see `isRosterStale`. */
+	stale: number;
+	/** Teams whose roster has never once been stored. */
+	neverSynced: number;
+	/**
+	 * When the least recently synced roster was synced, among those that have
+	 * been; null when none has. It says nothing about the never-synced ones,
+	 * which is why `neverSynced` is reported beside it.
+	 */
+	oldestSyncedAt: number | null;
+}
+
+/** How fresh a set of teams' rosters are: what the status report and the admin page show. */
+export function rosterFreshness(
+	rows: readonly { id: string; rosterSyncedAt: number | null }[]
+): RosterFreshness {
+	let oldestSyncedAt: number | null = null;
+	let neverSynced = 0;
+	for (const { rosterSyncedAt } of rows) {
+		if (rosterSyncedAt === null) neverSynced++;
+		else if (oldestSyncedAt === null || rosterSyncedAt < oldestSyncedAt)
+			oldestSyncedAt = rosterSyncedAt;
+	}
+	return {
+		teams: rows.length,
+		stale: rows.filter(isRosterStale).length,
+		neverSynced,
+		oldestSyncedAt
+	};
+}
+
+/**
+ * One step of a sweep or full sync: refresh a roster and say whether it failed.
+ * A failure is read back from its backoff record, which `syncRoster` writes
+ * whatever went wrong, so a sync this joined part-way through counts too.
+ */
+async function walkRoster(
+	adapter: LeagueAdapter,
+	row: NonNullable<ReturnType<typeof teamRow>>
+): Promise<boolean> {
+	const startedAt = Date.now();
+	await syncRosterOnce(adapter, toLeagueTeam(row));
+	const failedAt = failureState(rosterKey(adapter.id, row.abbreviation))?.failedAt;
+	return failedAt != null && failedAt >= startedAt;
+}
+
+/**
+ * Whether a walk should leave a league now: it is rate limited, or its last
+ * few teams all failed (see `LEAGUE_FAILURE_LIMIT`). Logs why, once.
+ */
+function leaveLeague(league: LeagueId, failuresInARow: number): boolean {
+	if (leaguePaused(league)) {
+		console.warn(`[sync] ${league} is rate limited; leaving its rosters for later`);
+		return true;
+	}
+	if (failuresInARow >= LEAGUE_FAILURE_LIMIT) {
+		console.warn(
+			`[sync] ${league}: ${failuresInARow} rosters failed in a row; leaving the rest for later`
+		);
+		return true;
+	}
+	return false;
 }
 
 /**
@@ -648,12 +836,14 @@ export function isRosterStale(team: { id: string; rosterSyncedAt: number | null 
 async function syncRosters(): Promise<void> {
 	for (const adapter of ADAPTERS) {
 		console.log(`Syncing ${adapter.id.toUpperCase()} rosters...`);
-		await once(teamListKey(adapter.id), () => syncTeamList(adapter));
+		await syncTeamListOnce(adapter);
 
 		const leagueTeams = getDb().select().from(teams).where(eq(teams.league, adapter.id)).all();
+		let failuresInARow = 0;
 		for (const [i, row] of leagueTeams.entries()) {
+			if (leaveLeague(adapter.id, failuresInARow)) break;
 			if (i > 0) await sleep(FULL_SYNC_DELAY);
-			await once(rosterKey(row.id), () => syncRoster(adapter, toLeagueTeam(row)));
+			failuresInARow = (await walkRoster(adapter, row)) ? failuresInARow + 1 : 0;
 		}
 		console.log(`${adapter.id.toUpperCase()} roster sync complete`);
 	}
@@ -681,16 +871,21 @@ export async function syncStale(): Promise<void> {
 		const listKey = teamListKey(adapter.id);
 		const listState = getDb().select().from(syncState).where(eq(syncState.key, listKey)).get();
 		if (!isFresh(listState?.syncedAt, TEAM_LIST_TTL) && !backingOff(listState)) {
-			await once(listKey, () => syncTeamList(adapter));
+			await syncTeamListOnce(adapter);
 		}
 
 		const rows = getDb().select().from(teams).where(eq(teams.league, adapter.id)).all();
+		let failuresInARow = 0;
 		for (const row of rows) {
+			// Checked at every team, not just at the start: a resync started part-way
+			// through covers the rest, and two walkers would double the pace.
+			if (fullSync) return;
 			if (!isRosterStale(row)) continue;
-			if (backingOff(failureState(rosterKey(row.id)))) continue;
+			if (backingOff(failureState(rosterKey(adapter.id, row.abbreviation)))) continue;
+			if (leaveLeague(adapter.id, failuresInARow)) break;
 			if (!first) await sleep(FULL_SYNC_DELAY);
 			first = false;
-			await once(rosterKey(row.id), () => syncRoster(adapter, toLeagueTeam(row)));
+			failuresInARow = (await walkRoster(adapter, row)) ? failuresInARow + 1 : 0;
 		}
 	}
 }
@@ -710,11 +905,11 @@ export function startSweeps(): void {
 	if (sweep) return;
 	const run = () => {
 		syncStale()
-			.catch((err) => {
+			.catch((err: unknown) => {
 				reportError({
 					source: 'sync',
-					message: `Sweep failed: ${err instanceof Error ? err.message : String(err)}`,
-					stack: err instanceof Error ? err.stack : null,
+					message: `Sweep failed: ${messageOf(err)}`,
+					stack: stackOf(err),
 					route: 'sync:sweep',
 					error: err
 				});
@@ -748,11 +943,11 @@ export function syncRostersOnce(): { started: boolean; done: Promise<void> } {
 	if (fullSync) return { started: false, done: fullSync };
 	fullSyncStartedAt = Date.now();
 	fullSync = syncRosters()
-		.catch((err) => {
+		.catch((err: unknown) => {
 			reportError({
 				source: 'sync',
-				message: `Full sync failed: ${err instanceof Error ? err.message : String(err)}`,
-				stack: err instanceof Error ? err.stack : null,
+				message: `Full sync failed: ${messageOf(err)}`,
+				stack: stackOf(err),
 				route: 'sync:full',
 				error: err
 			});

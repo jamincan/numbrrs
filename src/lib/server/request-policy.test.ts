@@ -266,12 +266,16 @@ describe('rateLimitKey', () => {
 		expect(rateLimitKey({ routeId: TEAM_ROUTE, ip: block })).toBe(block);
 	});
 
-	it.each(['/api/health', '/api/status', '/api/hit', '/api/client-error', '/admin'])(
-		'leaves %s alone',
-		(routeId) => {
-			expect(rateLimitKey({ routeId, ip: VISITOR })).toBeNull();
-		}
-	);
+	it.each([
+		'/api/health',
+		'/api/status',
+		'/api/hit',
+		'/api/edge-error',
+		'/api/client-error',
+		'/admin'
+	])('leaves %s alone', (routeId) => {
+		expect(rateLimitKey({ routeId, ip: VISITOR })).toBeNull();
+	});
 
 	it('exempts those routes only when they are what matched', () => {
 		// No route id: SvelteKit matched nothing, so these are 404s to render.

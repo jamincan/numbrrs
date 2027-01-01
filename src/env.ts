@@ -21,7 +21,7 @@ export const variables = defineEnvVars({
 	},
 	EDGE_TOKEN: {
 		description:
-			'Secret shared with the Cloudflare Workers, which send it as a bearer token when they report to the origin. Unset: those reports are refused.',
+			'Secret shared with the cache Worker, which sends it as a bearer token when it reports page views or its own errors to the origin. Unset: those reports are refused.',
 		schema: (input) => input
 	},
 	CLOUDFLARE_PURGE_TOKEN: {
@@ -34,8 +34,14 @@ export const variables = defineEnvVars({
 			"Zone ID of numbrrs.app, from the zone's Overview page in the Cloudflare dashboard. Not a secret, but needed alongside CLOUDFLARE_PURGE_TOKEN.",
 		schema: (input) => input
 	},
+	FLY_APP_NAME: {
+		description:
+			"Set by Fly on its machines, never by hand. Only the app named in fly.toml purges the edge cache: a local build or another Fly app that holds the purge secrets syncs into a database of its own, and would empty the real site's cache over changes the real site never made.",
+		schema: (input) => input
+	},
 	DATABASE_URL: {
-		description: 'SQLite file path. Unset: local.db in the working directory.',
+		description:
+			'SQLite file path. Unset: local.db in the working directory, in dev only; a production build refuses to start without it.',
 		schema: (input) => input
 	}
 });

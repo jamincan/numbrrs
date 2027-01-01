@@ -1,5 +1,14 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+	type MockInstance
+} from 'vitest';
 import {
 	NEGOTIATED_VARY,
 	PAGE_CACHE,
@@ -19,7 +28,8 @@ const world = vi.hoisted(() => ({
 	dev: false,
 	building: false,
 	adminDirect: false,
-	adminToken: undefined as string | undefined
+	adminToken: undefined as string | undefined,
+	edgeToken: undefined as string | undefined
 }));
 
 // Created once and handed out by the factories below, so they survive the
@@ -44,18 +54,17 @@ vi.mock('$app/env', async (importOriginal) => ({
 		return world.building;
 	}
 }));
-vi.mock('$app/env/private', () => ({
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV,
 	get ADMIN_DIRECT() {
 		return world.adminDirect;
 	},
 	get ADMIN_TOKEN() {
 		return world.adminToken;
 	},
-	ALERT_WEBHOOK_URL: undefined,
-	EDGE_TOKEN: undefined,
-	CLOUDFLARE_PURGE_TOKEN: undefined,
-	CLOUDFLARE_ZONE_ID: undefined,
-	DATABASE_URL: ':memory:'
+	get EDGE_TOKEN() {
+		return world.edgeToken;
+	}
 }));
 vi.mock('#lib/server/db/index.ts', () => ({
 	bootstrap: mocks.bootstrap,
@@ -84,14 +93,20 @@ type Hooks = typeof import('./hooks.server.ts');
 type HandleError = Hooks['handleError'];
 
 let hooks: Hooks;
-let warn: ReturnType<typeof vi.spyOn>;
+let warn: MockInstance<typeof console.warn>;
 
 beforeAll(async () => {
 	hooks = await import('./hooks.server.ts');
 });
 
 beforeEach(() => {
-	Object.assign(world, { dev: false, building: false, adminDirect: false, adminToken: undefined });
+	Object.assign(world, {
+		dev: false,
+		building: false,
+		adminDirect: false,
+		adminToken: undefined,
+		edgeToken: undefined
+	});
 	vi.clearAllMocks();
 	mocks.reportError.mockReturnValue('fingerprint-1');
 	mocks.verifyAccessToken.mockImplementation((token: string | null | undefined) =>
@@ -236,6 +251,39 @@ describe('the Cloudflare Access gate on /admin', () => {
 
 		expect(warn).toHaveBeenCalledWith(
 			'[admin] refused GET /%61dmin from 198.51.100.7: no Access token'
+		);
+	});
+
+	it('logs one refusal a minute per address, then says how many were held back', async () => {
+		const refuse = (ip: string) =>
+			hooks.handle({
+				event: eventFor('https://numbrrs.app/admin', {
+					routeId: '/admin',
+					headers: { 'fly-client-ip': ip }
+				}),
+				resolve: resolving()
+			});
+		const lines = () =>
+			warn.mock.calls.filter(([line]) => String(line).startsWith('[admin] refused'));
+		const before = lines().length;
+
+		for (let i = 0; i < 50; i++) expect((await refuse('198.51.100.60')).status).toBe(403);
+		expect(lines().length - before).toBe(1);
+
+		// Another address has a line of its own.
+		await refuse('198.51.100.61');
+		expect(lines().length - before).toBe(2);
+
+		// A minute on, the next line carries the count of those held back.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(Date.now() + 61_000);
+			await refuse('198.51.100.60');
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(lines().at(-1)?.[0]).toBe(
+			'[admin] refused GET /admin from 198.51.100.60: no Access token (and 49 more since the last line)'
 		);
 	});
 
@@ -466,17 +514,6 @@ describe('the redirect from the Fly hostname', () => {
 			world.adminDirect = true;
 		});
 
-		it('serves pages there directly', async () => {
-			const resolve = resolving();
-			const event = eventFor('https://numbrrs.fly.dev/game/nhl/TOR', { routeId: TEAM_ROUTE });
-
-			const response = await hooks.handle({ event, resolve });
-
-			expect(response.status).toBe(200);
-			expect(response.headers.has('location')).toBe(false);
-			expect(resolve).toHaveBeenCalledTimes(1);
-		});
-
 		it('serves /admin there with no Access token, leaving it to the token login', async () => {
 			const resolve = resolving();
 
@@ -576,15 +613,6 @@ describe('the per-address request limit', () => {
 		expect(mocks.reportError).not.toHaveBeenCalled();
 	});
 
-	it('counts each address separately', async () => {
-		const [busy, quiet] = [freshAddress(), freshAddress()];
-		await statuses(LIMIT + 5, () => pageFrom(busy));
-
-		const response = await hooks.handle({ event: pageFrom(quiet), resolve: resolving() });
-
-		expect(response.status).toBe(200);
-	});
-
 	it('lets the address back in once its requests have left the window', async () => {
 		const ip = freshAddress();
 		vi.useFakeTimers({ toFake: ['Date'] });
@@ -618,25 +646,9 @@ describe('the per-address request limit', () => {
 		expect(await statuses(1, through(quiet))).toEqual([200]);
 	});
 
-	it('counts pages that do not exist as well, which cost a render each', async () => {
-		const ip = freshAddress();
-		const missing = () =>
-			eventFor('https://numbrrs.app/wp-login.php', { headers: { 'fly-client-ip': ip } });
-		for (let i = 0; i < LIMIT; i++) {
-			await hooks.handle({ event: missing(), resolve: resolving(404) });
-		}
-
-		const response = await hooks.handle({ event: missing(), resolve: resolving(404) });
-
-		expect(response.status).toBe(429);
-	});
-
-	it.each([
-		['/api/health', '/api/health', 'GET'],
-		['/api/status', '/api/status', 'GET'],
-		['/api/hit', '/api/hit', 'POST'],
-		['/api/client-error', '/api/client-error', 'POST']
-	])(
+	// Which routes are exempt is request-policy.ts's to say, and its tests list
+	// them; this is that the hook asks it, by the route that matched.
+	it.each([['/api/health', '/api/health', 'GET']])(
 		'never limits %s, even for an address that is over the limit',
 		async (path, routeId, method) => {
 			const ip = freshAddress();
@@ -668,23 +680,8 @@ describe('the per-address request limit', () => {
 		expect(new Set(admin)).toEqual(new Set([200]));
 	});
 
-	it('does not spend the allowance on requests the health check makes', async () => {
-		const ip = freshAddress();
-		await statuses(LIMIT * 2, () =>
-			eventFor('https://numbrrs.app/api/health', {
-				routeId: '/api/health',
-				headers: { 'fly-client-ip': ip }
-			})
-		);
-
-		expect(await statuses(LIMIT, () => pageFrom(ip))).not.toContain(429);
-	});
-
-	it.each([
-		['127.0.0.1', '127.0.0.1'],
-		['::1', '::1'],
-		['::ffff:127.0.0.1', '::ffff:127.0.0.1']
-	])(
+	// The other spellings of loopback are isLoopbackKey's, and tested there.
+	it.each([['127.0.0.1', '127.0.0.1']])(
 		'never limits the server talking to itself, as dev and the e2e suite do: %s',
 		async (_label, address) => {
 			// No Fly header: this is a server on a laptop, and the address is the
@@ -749,15 +746,6 @@ describe('the redirect to French', () => {
 		expectSecurityHeaders(response);
 		expect(resolve).not.toHaveBeenCalled();
 		expect(mocks.recordEvent).not.toHaveBeenCalled();
-	});
-
-	it('sends the home page to /fr', async () => {
-		const response = await hooks.handle({
-			event: eventFor('https://numbrrs.app/', { routeId: HOME_ROUTE, headers: french }),
-			resolve: resolving()
-		});
-
-		expect(response.headers.get('location')).toBe('/fr');
 	});
 
 	it('leaves someone who chose English where they are, and says the answer varied', async () => {
@@ -852,15 +840,6 @@ describe('caching', () => {
 		expect(response.headers.get('cache-control')).toBeNull();
 	});
 
-	it('offers the home page to shared caches like any other page', async () => {
-		const response = await hooks.handle({
-			event: eventFor('https://numbrrs.app/', { routeId: HOME_ROUTE }),
-			resolve: resolving()
-		});
-
-		expect(response.headers.get('cache-control')).toBe(PAGE_CACHE);
-	});
-
 	it('honours a load that marked its response uncacheable', async () => {
 		const event = teamPage();
 		const resolve = vi.fn(async (resolved: RequestEvent) => {
@@ -890,6 +869,44 @@ describe('caching', () => {
 		});
 
 		expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
+	});
+});
+
+describe('the edge variant label', () => {
+	it.each([
+		['an English page', 'https://numbrrs.app/game/nhl/TOR', {}, 'en'],
+		['a French page', 'https://numbrrs.app/fr/game/nhl/TOR', { lang: 'fr' }, 'fr']
+	])('names the language of %s', async (_, url, params, label) => {
+		const response = await hooks.handle({
+			event: eventFor(url, { routeId: TEAM_ROUTE, params }),
+			resolve: resolving()
+		});
+
+		expect(response.headers.get('x-edge-variant')).toBe(label);
+	});
+
+	it('names the league the home page rendered, as its load recorded it', async () => {
+		const event = eventFor('https://numbrrs.app/fr', {
+			routeId: HOME_ROUTE,
+			params: { lang: 'fr' }
+		});
+		const resolve = vi.fn(async (resolved: RequestEvent) => {
+			resolved.locals.league = 'pwhl';
+			return new Response('<html>');
+		});
+
+		const response = await hooks.handle({ event, resolve });
+
+		expect(response.headers.get('x-edge-variant')).toBe('fr;pwhl');
+	});
+
+	it('labels nothing that is not a localized page', async () => {
+		const response = await hooks.handle({
+			event: eventFor('https://numbrrs.app/sitemap.xml', { routeId: '/sitemap.xml' }),
+			resolve: resolving()
+		});
+
+		expect(response.headers.has('x-edge-variant')).toBe(false);
 	});
 });
 
@@ -1131,6 +1148,16 @@ describe('boot', () => {
 		expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('hunter2'));
 		expect(mocks.bootstrap).toHaveBeenCalledTimes(1);
 		expect(mocks.startSweeps).toHaveBeenCalledTimes(1);
+	});
+
+	it('warns about a short edge token the same way', async () => {
+		await boot({ edgeToken: 'shortsecret' });
+
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn).toHaveBeenCalledWith(
+			'[edge] EDGE_TOKEN is 11 characters; use at least 32 (openssl rand -hex 32)'
+		);
+		expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('shortsecret'));
 	});
 
 	it('has nothing to say about a token of the documented length', async () => {

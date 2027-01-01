@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // is alerts.test.ts's business. Mocked so nothing here can reach the database
 // or a webhook.
 const reportError = vi.hoisted(() => vi.fn());
-vi.mock('./alerts', () => ({ reportError }));
+vi.mock('./alerts.ts', () => ({ reportError }));
 
 /**
  * Stands in for `process`: the real one would have the guard's listeners left
@@ -21,7 +21,7 @@ function fakeProcess() {
 /** Fresh module each time: "already installed" is module state. */
 async function install(target: ReturnType<typeof fakeProcess>): Promise<void> {
 	vi.resetModules();
-	const { installProcessGuards } = await import('./process-guards');
+	const { installProcessGuards } = await import('./process-guards.ts');
 	installProcessGuards(target);
 	installProcessGuards(target);
 }

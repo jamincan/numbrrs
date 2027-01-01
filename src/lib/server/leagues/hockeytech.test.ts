@@ -9,7 +9,7 @@ import {
 	type HockeyTechSeason,
 	type HockeyTechStandingsRow,
 	type HockeyTechTeam
-} from './hockeytech';
+} from './hockeytech.ts';
 
 function season(overrides: Partial<HockeyTechSeason>): HockeyTechSeason {
 	return {
@@ -239,6 +239,26 @@ describe('createHockeyTechAdapter', () => {
 		// The team list can't tell members from visitors without them, so it
 		// fails rather than guess — leaving the stored list as it was.
 		await expect(ohl.fetchTeams()).rejects.toThrow('statviewtype');
+	});
+
+	it('passes on a 429 with its wait, so the sync pauses the league', async () => {
+		serveFeed({
+			roster: () => new Response('slow down', { status: 429, headers: { 'retry-after': '30' } })
+		});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		const result = await adapter().fetchRoster({ code: 'OTT', name: "Ottawa 67's", logoUrl: '' });
+
+		expect(result).toMatchObject({ ok: false, reason: 'transient', retryAfter: 30_000 });
+	});
+
+	it('takes a 404 for a feed that is not there, not a blip', async () => {
+		serveFeed({ roster: () => new Response('', { status: 404 }) });
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		const result = await adapter().fetchRoster({ code: 'OTT', name: "Ottawa 67's", logoUrl: '' });
+
+		expect(result).toMatchObject({ ok: false, reason: 'not-found' });
 	});
 
 	/** Two regular seasons with a preseason between them, as on a season's opening day. */

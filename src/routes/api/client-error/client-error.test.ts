@@ -4,17 +4,8 @@ import { isHttpError } from '@sveltejs/kit';
 import { getDb, initDb } from '#lib/server/db/index.ts';
 import { errors } from '#lib/server/db/schema.ts';
 
-// A blank webhook, set here rather than trusted from the environment: the real
-// reportError runs below, and with a URL it would post.
-vi.mock('$app/env/private', () => ({
-	ALERT_WEBHOOK_URL: '',
-	ADMIN_TOKEN: undefined,
-	ADMIN_DIRECT: false,
-	EDGE_TOKEN: undefined,
-	CLOUDFLARE_PURGE_TOKEN: undefined,
-	CLOUDFLARE_ZONE_ID: undefined,
-	DATABASE_URL: ':memory:'
-}));
+// The real reportError runs below. It has no webhook to post to: src/test-setup.ts
+// leaves every variable unset.
 
 // How an address is derived from headers is client-ip.ts's concern and has its
 // own tests; here each request just states who it is from.
@@ -22,7 +13,7 @@ vi.mock('#lib/server/client-ip.ts', () => ({
 	clientIp: (event: { request: Request }) => event.request.headers.get('x-test-ip') ?? 'unknown'
 }));
 
-const { POST } = await import('./+server');
+const { POST } = await import('./+server.ts');
 
 let fetchMock: Mock;
 let nextAddress = 0;

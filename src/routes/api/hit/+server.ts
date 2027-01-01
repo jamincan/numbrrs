@@ -1,13 +1,14 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
-import { EDGE_TOKEN } from '$app/env/private';
 import { match } from '$app/paths';
+import { pagePathOf } from '#lib/edge-cache.ts';
 import { MAX_HITS, MAX_HIT_IP, MAX_HIT_PATH, MAX_HIT_REF, MAX_HIT_UA } from '#lib/edge-hits.ts';
 import { isLocale, localeFromPath } from '#lib/i18n/index.ts';
-import { tokenMatches } from '#lib/server/admin.ts';
 import { recordEdgeViews, type EventPage, type EventVisitor } from '#lib/server/analytics.ts';
 import { visitorKey } from '#lib/server/client-ip.ts';
+import { fromEdgeWorker } from '#lib/server/edge-auth.ts';
 import { isLocalizedRoute } from '#lib/server/request-policy.ts';
+import { readJsonBody } from '#lib/server/request-body.ts';
 import type { RequestHandler } from './$types';
 
 /**
@@ -58,26 +59,9 @@ const hitSchema = z.object({
 
 const batchSchema = z.array(z.unknown()).max(MAX_HITS);
 
-/**
- * What SvelteKit appends to a page's path to ask for its data alone, which is
- * how a client-side navigation arrives. The framework strips it before routing
- * and the view is recorded against the page; a reported one gets the same.
- */
-const DATA_SUFFIX = '/__data.json';
-
-function pagePath(path: string): string {
-	return path.endsWith(DATA_SUFFIX) ? path.slice(0, -DATA_SUFFIX.length) || '/' : path;
-}
-
 /** No body and never stored: there is nothing to say and nobody to cache it for. */
 function answer(status: number): Response {
 	return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
-}
-
-function bearerToken(request: Request): string | null {
-	const header = request.headers.get('authorization') ?? '';
-	const [scheme, token] = header.split(' ');
-	return scheme?.toLowerCase() === 'bearer' && token ? token : null;
 }
 
 /**
@@ -90,7 +74,8 @@ async function pageFor(path: string, base: URL): Promise<EventPage | null> {
 	const url = new URL(base);
 	// Set on a URL that already has its host, not resolved against one: a path
 	// starting `//` would otherwise be read as naming a different host.
-	url.pathname = pagePath(path);
+	// A data request is counted against its page, as SvelteKit routes it.
+	url.pathname = pagePathOf(path);
 	url.search = '';
 
 	const route = await match(url);
@@ -109,21 +94,12 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	// Refused the same way whether no secret is configured here or the one sent
 	// is wrong, and before the body is looked at: an unauthenticated caller gets
 	// to make this server do nothing at all.
-	const token = bearerToken(request);
-	if (!EDGE_TOKEN || !token || !tokenMatches(token, EDGE_TOKEN)) return answer(401);
+	if (!fromEdgeWorker(request)) return answer(401);
 
-	if (Number(request.headers.get('content-length')) > MAX_BODY) return answer(413);
-	const raw = await request.text();
-	if (raw.length > MAX_BODY) return answer(413);
+	const body = await readJsonBody(request, MAX_BODY);
+	if (!body.ok) return answer(body.status);
 
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return answer(400);
-	}
-
-	const batch = batchSchema.safeParse(parsed);
+	const batch = batchSchema.safeParse(body.value);
 	if (!batch.success) return answer(400);
 
 	const views: { page: EventPage; visitor: EventVisitor }[] = [];

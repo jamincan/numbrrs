@@ -4,68 +4,15 @@ import { version } from '$app/env';
 import { webhookHealth } from '#lib/server/alerts.ts';
 import { databasePath, getDb } from '#lib/server/db/index.ts';
 import { syncState, teams } from '#lib/server/db/schema.ts';
-import { ROSTER_TTL, isRosterStale } from '#lib/server/leagues/index.ts';
-
-/**
- * What the uptime probe reads (cloudflare/uptime-worker.ts): the facts about
- * this machine that `/api/health` cannot give it, because that one only proves
- * the database can be read.
- *
- * Anyone can ask for this, so it holds nothing worth keeping from them: sizes,
- * ages and yes/no answers. No paths, no error text, no addresses, nothing about
- * visitors. Why a check failed goes to the server's log instead.
- *
- * Facts, not verdicts. A check's `ok` says that it ran and that the thing it
- * touches works; whether 9% free disk or a 14-hour-old roster is a problem is
- * the probe's decision, so that the thresholds live in one place.
- */
-export interface StatusReport {
-	/** Every check ran and passed. */
-	ok: boolean;
-	/** When this report was built, epoch ms. */
-	at: number;
-	/** SvelteKit's build id — by default the time of the build, not a commit. */
-	build: string;
-	process: {
-		/** Epoch ms, fixed for the life of the process: a new value means a restart. */
-		bootedAt: number;
-		uptimeSeconds: number;
-	};
-	checks: {
-		database: Check<object>;
-		write: Check<object>;
-		disk: Check<DiskUsage>;
-		rosters: Check<RosterAges>;
-		alerts: Check<AlertDelivery>;
-	};
-}
-
-type Check<T> = ({ ok: true } & T) | { ok: false };
-
-/** All null when the database is in memory and so has no volume to fill. */
-interface DiskUsage {
-	freeBytes: number | null;
-	totalBytes: number | null;
-	freePercent: number | null;
-	databaseBytes: number | null;
-}
-
-interface RosterAges {
-	teams: number;
-	/** Teams the next sweep would refresh, by the sync layer's own rule. */
-	stale: number;
-	/** Age of the least recently synced roster; null when none has synced yet. */
-	oldestAgeSeconds: number | null;
-	/** How old a roster may get before the sweep refreshes it. */
-	ttlSeconds: number;
-}
-
-interface AlertDelivery {
-	configured: boolean;
-	/** The last post to the webhook since boot; null when there has been none. */
-	lastPostOk: boolean | null;
-	lastPostAgeSeconds: number | null;
-}
+import { WRITE_PROBE_KEY } from '#lib/server/db/sync-keys.ts';
+import { ROSTER_TTL, ROSTER_TTL_SPREAD, rosterFreshness } from '#lib/server/leagues/index.ts';
+import type {
+	AlertDelivery,
+	Check,
+	DiskUsage,
+	RosterAges,
+	StatusReport
+} from '#lib/status-report.ts';
 
 /**
  * Whole seconds, so that it comes out the same however long after boot this
@@ -74,13 +21,6 @@ interface AlertDelivery {
  * second in the future.
  */
 const BOOTED_AT = Math.floor((Date.now() - process.uptime() * 1000) / 1000) * 1000;
-
-/**
- * The one row the write probe rewrites. It shares `sync_state` with the sync
- * layer, which only ever looks up keys it built itself (`teams:…`, `roster:…`),
- * so a key of another shape is invisible to it.
- */
-export const WRITE_PROBE_KEY = 'status:write-probe';
 
 /**
  * How long a report is reused. The endpoint is public, exempt from the
@@ -146,8 +86,8 @@ function diskUsage(path: string): DiskUsage {
 /**
  * How stale the rosters are, which is the only outside view of whether the
  * hourly sweep is still running: once it stops, the oldest roster ages past
- * the TTL and keeps going. Staleness is `isRosterStale`'s answer, the same one
- * the sweep and the admin page use.
+ * the TTL and keeps going, and a roster that never synced at all is counted
+ * apart. The counts are `rosterFreshness`'s, the same the admin page shows.
  *
  * One read of `teams` and an indexed lookup per team, on tables of about a
  * hundred rows.
@@ -157,13 +97,13 @@ function rosterAges(now: number): RosterAges {
 		.select({ id: teams.id, rosterSyncedAt: teams.rosterSyncedAt })
 		.from(teams)
 		.all();
-	const synced = rows.flatMap((row) => (row.rosterSyncedAt === null ? [] : [row.rosterSyncedAt]));
+	const { oldestSyncedAt, ...counts } = rosterFreshness(rows);
 	return {
-		teams: rows.length,
-		stale: rows.filter(isRosterStale).length,
+		...counts,
 		oldestAgeSeconds:
-			synced.length > 0 ? Math.max(0, Math.round((now - Math.min(...synced)) / 1000)) : null,
-		ttlSeconds: ROSTER_TTL / 1000
+			oldestSyncedAt === null ? null : Math.max(0, Math.round((now - oldestSyncedAt) / 1000)),
+		// The longest a roster stays fresh, so the latest any one falls due.
+		ttlSeconds: (ROSTER_TTL + ROSTER_TTL_SPREAD) / 1000
 	};
 }
 
@@ -197,10 +137,16 @@ export function buildStatus(now: number, path?: string): StatusReport {
 		build: version,
 		process: {
 			bootedAt: BOOTED_AT,
-			uptimeSeconds: Math.max(0, Math.round((now - BOOTED_AT) / 1000))
+			uptimeSeconds: Math.max(0, Math.round((now - BOOTED_AT) / 1000)),
+			...memoryInUse()
 		},
 		checks
 	};
+}
+
+function memoryInUse(): Pick<StatusReport['process'], 'rssBytes' | 'heapUsedBytes'> {
+	const { rss, heapUsed } = process.memoryUsage();
+	return { rssBytes: rss, heapUsedBytes: heapUsed };
 }
 
 let latest: StatusReport | undefined;

@@ -1,8 +1,18 @@
 import { sqliteTable, text, integer, primaryKey, index } from 'drizzle-orm/sqlite-core';
+import type { LeagueId } from '#lib/leagues.ts';
+import type { Locale } from '#lib/i18n/index.ts';
+import type { ErrorSource } from '#lib/server/alerts.ts';
+import type { EventName, ServedBy } from '#lib/server/analytics.ts';
+import type { SyncKey } from './sync-keys.ts';
+
+// Columns typed with .$type<…>() hold one of a fixed set of values. The type
+// only describes what the code writes; SQLite doesn't check it. Adding a value
+// is free, but removing one needs a migration that rewrites or deletes the rows
+// that still hold it, or reads will hand back a value the type says can't exist.
 
 export const teams = sqliteTable('teams', {
 	id: text('id').primaryKey(), // e.g. "nhl:TOR", "pwhl:TOR"
-	league: text('league').notNull(), // e.g. "nhl", "pwhl"
+	league: text('league').$type<LeagueId>().notNull(), // e.g. "nhl", "pwhl"
 	name: text('name').notNull(), // e.g. "Toronto Maple Leafs"
 	// French name as reported by the league's own feed (currently only the NHL
 	// publishes one); null when the feed doesn't say. Curated names in
@@ -17,22 +27,16 @@ export const teams = sqliteTable('teams', {
 });
 
 /**
- * Freshness and failure state for syncs, under the key `teams:<league>` or
- * `roster:<league>:<code>`. Kept in the database so it survives restarts.
- *
- * Two rows are not syncs at all: `status:write-probe`, which /api/status
- * rewrites to prove the database still accepts writes, and
- * `edge:purged:<version>`, which records that the build of that version has
- * had the edge cache purged (#lib/server/edge-purge.ts). Every reader here
- * looks a key up exactly, or by one of the two prefixes, so neither is in
- * anybody's way.
+ * Freshness and failure state for syncs, kept in the database so it survives
+ * restarts. A few rows that aren't syncs share the table; every family of key
+ * is listed in ./sync-keys.ts.
  *
  * Roster *freshness* lives on `teams.roster_synced_at` rather than here — this
  * table only tracks a roster's failures, so there is still exactly one answer
  * to "when was this last synced".
  */
 export const syncState = sqliteTable('sync_state', {
-	key: text('key').primaryKey(),
+	key: text('key').$type<SyncKey>().primaryKey(),
 	// Epoch ms. 0 for a key that has only ever failed: rosters record their
 	// success on the teams table, so a roster row here may never carry a real
 	// timestamp. `isFresh` reads 0 as stale, which is the intent.
@@ -50,7 +54,7 @@ export const players = sqliteTable(
 	{
 		// Player IDs are only unique within a league (PWHL IDs are small
 		// integers), so the primary key is (league, id).
-		league: text('league').notNull(),
+		league: text('league').$type<LeagueId>().notNull(),
 		id: integer('id').notNull(),
 		teamId: text('team_id')
 			.notNull()
@@ -88,14 +92,14 @@ export const events = sqliteTable(
 		// derived so the daily rollups are a plain GROUP BY, and so a row always
 		// agrees with the salt window its visitorHash was built in.
 		day: text('day').notNull(),
-		name: text('name').notNull(), // 'pageview', and later gameplay events
+		name: text('name').$type<EventName>().notNull(),
 		path: text('path').notNull(),
 		// SvelteKit's route id, e.g. '/[[lang=locale]]/game/[league]/[team]'. Lets
 		// the dashboard group every team page together without parsing paths.
 		routeId: text('route_id'),
 		league: text('league'),
 		team: text('team'),
-		locale: text('locale').notNull(),
+		locale: text('locale').$type<Locale>().notNull(),
 		// Host only, never the full URL: enough to tell Discord from Google from
 		// direct, without recording which page someone came from.
 		referrerHost: text('referrer_host'),
@@ -105,7 +109,7 @@ export const events = sqliteTable(
 		// afterwards. Null on rows from before this was recorded. It says
 		// something about the request's route through the network and nothing
 		// about the person who made it.
-		servedBy: text('served_by'),
+		servedBy: text('served_by').$type<ServedBy>(),
 		// Free-form JSON for events that carry extra detail. Nothing writes it
 		// yet; it's here so adding gameplay events later needs no migration.
 		props: text('props')
@@ -124,7 +128,7 @@ export const errors = sqliteTable(
 	{
 		// Hash of source + message + route. Same bug, same row.
 		fingerprint: text('fingerprint').primaryKey(),
-		source: text('source').notNull(), // 'server' | 'client' | 'sync'
+		source: text('source').$type<ErrorSource>().notNull(),
 		message: text('message').notNull(),
 		stack: text('stack'),
 		route: text('route'),

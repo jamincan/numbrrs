@@ -3,8 +3,9 @@ import { players, teams } from '#lib/server/db/schema.ts';
 import { LEAGUE_COOKIE, LEAGUE_IDS, LEAGUE_PARAM, resolveLeague } from '#lib/leagues.ts';
 import { rosterMarks } from '#lib/records.ts';
 import { ensureTeams } from '#lib/server/leagues/index.ts';
+import type { PageServerLoad } from './$types';
 
-export async function load({ cookies, url, params, locals, setHeaders }) {
+export const load = (async ({ cookies, url, params, locals, setHeaders }) => {
 	await ensureTeams();
 
 	const rows = getDb().select().from(teams).all();
@@ -37,11 +38,14 @@ export async function load({ cookies, url, params, locals, setHeaders }) {
 	const marks: Record<string, string> = {};
 	for (const [teamId, roster] of Object.entries(byTeam)) marks[teamId] = rosterMarks(roster);
 
-	return {
-		teams: rows,
-		marks,
-		// The tab to show, resolved server-side so the grid — and its links, which
-		// are what crawlers follow — renders on the first byte.
-		initialLeague: resolveLeague(url.searchParams.get(LEAGUE_PARAM), cookies.get(LEAGUE_COOKIE))
-	};
-}
+	// The tab to show, resolved server-side so the grid — and its links, which
+	// are what crawlers follow — renders on the first byte. Kept in locals too,
+	// so hooks.server.ts can tell the edge which league this copy is for.
+	const initialLeague = resolveLeague(
+		url.searchParams.get(LEAGUE_PARAM),
+		cookies.get(LEAGUE_COOKIE)
+	);
+	locals.league = initialLeague;
+
+	return { teams: rows, marks, initialLeague };
+}) satisfies PageServerLoad;

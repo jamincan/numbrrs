@@ -3,8 +3,9 @@ import Database from 'better-sqlite3';
 import { isActionFailure, isRedirect, type Cookies } from '@sveltejs/kit';
 import { ADMIN_COOKIE, loginDelay } from '#lib/server/admin.ts';
 import { getDb, initDb } from '#lib/server/db/index.ts';
-import { errors, events, players, syncState, teams } from '#lib/server/db/schema.ts';
+import { errors, events, syncState } from '#lib/server/db/schema.ts';
 import { dayKey } from '#lib/server/telemetry.ts';
+import { seedTeam } from '#lib/server/testing.ts';
 
 /**
  * The admin page's server module, driven the way SvelteKit drives it: `load`
@@ -25,7 +26,8 @@ const sync = vi.hoisted(() => ({
 	status: { running: false, startedAt: null as number | null }
 }));
 
-vi.mock('$app/env/private', () => ({
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV,
 	get ADMIN_TOKEN() {
 		return env.adminToken;
 	},
@@ -34,11 +36,7 @@ vi.mock('$app/env/private', () => ({
 	},
 	get ALERT_WEBHOOK_URL() {
 		return env.webhook;
-	},
-	EDGE_TOKEN: undefined,
-	CLOUDFLARE_PURGE_TOKEN: undefined,
-	CLOUDFLARE_ZONE_ID: undefined,
-	DATABASE_URL: ':memory:'
+	}
 }));
 
 // The page imports the sync layer, which reports failures; nothing here should
@@ -95,7 +93,7 @@ interface PageData {
 
 type Action = (event: unknown) => Promise<unknown>;
 
-const route = await import('./+page.server');
+const route = await import('./+page.server.ts');
 const load = route.load as unknown as (event: unknown) => Promise<PageData>;
 const actions = route.actions as unknown as Record<'login' | 'logout' | 'resync', Action>;
 
@@ -162,27 +160,6 @@ function failure(result: unknown): { status: number } {
 	return result;
 }
 
-function seedTeam(id: string, rosterSyncedAt: number | null, withPlayer = true): void {
-	const [league = '', code = ''] = id.split(':');
-	getDb()
-		.insert(teams)
-		.values({ id, league, name: `${code} Team`, abbreviation: code, logoUrl: '', rosterSyncedAt })
-		.run();
-	if (!withPlayer) return;
-	getDb()
-		.insert(players)
-		.values({
-			league,
-			id: getDb().select().from(players).all().length + 1,
-			teamId: id,
-			firstName: 'First',
-			lastName: 'Last',
-			positionCode: 'C',
-			headshotUrl: ''
-		})
-		.run();
-}
-
 function seedPageview(at: number, team: string | null = null): void {
 	getDb()
 		.insert(events)
@@ -241,7 +218,7 @@ describe('load', () => {
 
 	it('is locked without a session, and carries no stats or sync data', async () => {
 		seedPageview(Date.now());
-		seedTeam('nhl:TOR', Date.now());
+		seedTeam('nhl', 'TOR', Date.now(), { players: 1 });
 
 		const data = await load({ cookies: cookieJar().cookies });
 
@@ -272,7 +249,7 @@ describe('load', () => {
 		const now = Date.now();
 		seedPageview(now, 'TOR');
 		seedPageview(now - 1000, 'TOR');
-		seedTeam('nhl:TOR', now);
+		seedTeam('nhl', 'TOR', now, { players: 1 });
 
 		const data = await load({ cookies: (await signedIn()).cookies });
 
@@ -308,12 +285,12 @@ describe('the sync panel', () => {
 	it('counts stale teams the way the sync layer does', async () => {
 		const now = Date.now();
 		const HOUR = 60 * 60 * 1000;
-		seedTeam('nhl:TOR', now - HOUR);
-		seedTeam('nhl:BOS', now - 13 * HOUR);
-		seedTeam('nhl:MTL', null);
+		seedTeam('nhl', 'TOR', now - HOUR, { players: 1 });
+		seedTeam('nhl', 'BOS', now - 13 * HOUR, { players: 1 });
+		seedTeam('nhl', 'MTL', null, { players: 1 });
 		// Synced recently but holding nobody: the sweep will refresh it, so it is
 		// stale here too.
-		seedTeam('nhl:OTT', now - HOUR, false);
+		seedTeam('nhl', 'OTT', now - HOUR);
 
 		const data = await load({ cookies: (await signedIn()).cookies });
 
@@ -342,9 +319,9 @@ describe('the sync panel', () => {
 	it('measures a running sync against when it started', async () => {
 		const startedAt = Date.now() - 60_000;
 		sync.status = { running: true, startedAt };
-		seedTeam('nhl:TOR', startedAt + 1000);
-		seedTeam('nhl:BOS', startedAt - 1000);
-		seedTeam('pwhl:TOR', null);
+		seedTeam('nhl', 'TOR', startedAt + 1000, { players: 1 });
+		seedTeam('nhl', 'BOS', startedAt - 1000, { players: 1 });
+		seedTeam('pwhl', 'TOR', null, { players: 1 });
 
 		const data = await load({ cookies: (await signedIn()).cookies });
 
@@ -365,7 +342,7 @@ describe('usage figures', () => {
 		expect(first.stats?.recentErrors).toEqual([]);
 
 		seedPageview(start + 1);
-		seedTeam('nhl:TOR', start);
+		seedTeam('nhl', 'TOR', start, { players: 1 });
 		getDb()
 			.insert(errors)
 			.values({

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { RequestEvent } from '@sveltejs/kit';
-import { clientIp, visitorKey } from './client-ip';
+import {
+	clientIp,
+	isLoopbackKey,
+	isVisitorKey,
+	visitorKey,
+	type ClientIpSource
+} from './client-ip.ts';
 
 /** A Cloudflare edge address, per the ranges in ./cloudflare-ips. */
 const CLOUDFLARE_EDGE = '172.68.1.1';
@@ -10,13 +15,13 @@ function eventWith(
 	headers: Record<string, string>,
 	getClientAddress: () => string = () => '127.0.0.1',
 	origin = 'https://numbrrs.app'
-): RequestEvent {
+): ClientIpSource {
 	const url = new URL('/', origin);
 	return {
 		url,
 		request: new Request(url, { headers }),
 		getClientAddress
-	} as unknown as RequestEvent;
+	};
 }
 
 describe('clientIp', () => {
@@ -154,8 +159,44 @@ describe('visitorKey', () => {
 	});
 
 	it('returns anything that is not an address untouched', () => {
-		for (const odd of ['unknown', '', 'localhost', '1.2.3', ':::', '2001:db8::1::2']) {
+		for (const odd of ['unknown', '', 'localhost', '1.2.3', ':::', '2001:db8::1::2', '010.0.0.1']) {
 			expect(visitorKey(odd)).toBe(odd);
 		}
 	});
+});
+
+describe('isVisitorKey', () => {
+	it.each(['203.0.113.9', '2001:db8::1', '::ffff:203.0.113.9', '::1', '127.0.0.1'])(
+		'is true of what visitorKey makes of %s',
+		(address) => {
+			expect(isVisitorKey(visitorKey(address))).toBe(true);
+		}
+	);
+
+	it.each([
+		['something visitorKey could not read', 'unknown'],
+		['a whole IPv6 address, not yet cut to its block', '2001:db8::1'],
+		['an IPv4 address still dressed as IPv6', '::ffff:203.0.113.9'],
+		['a block written another way', '2001:0db8:0:0::/64'],
+		['a block of another size', '2001:db8:0:0::/48'],
+		['nothing at all', undefined as unknown as string]
+	])('is false of %s', (_label, key) => {
+		expect(isVisitorKey(key)).toBe(false);
+	});
+});
+
+describe('isLoopbackKey', () => {
+	it.each(['127.0.0.1', '127.8.9.10', '::1', '::ffff:127.0.0.1'])(
+		'is true of the key for %s',
+		(address) => {
+			expect(isLoopbackKey(visitorKey(address))).toBe(true);
+		}
+	);
+
+	it.each(['128.0.0.1', '1.127.0.0', '10.0.0.1', 'fe80::1', '2001:db8::1', 'unknown'])(
+		'is false of the key for %s',
+		(address) => {
+			expect(isLoopbackKey(visitorKey(address))).toBe(false);
+		}
+	);
 });

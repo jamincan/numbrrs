@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ipInCidr, isCloudflareIp } from './cloudflare-ips';
+import { ipInCidr, isCloudflareIp } from './cloudflare-ips.ts';
 
 describe('ipInCidr', () => {
 	describe('IPv4', () => {

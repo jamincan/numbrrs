@@ -1,21 +1,8 @@
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { getDb, initDb } from '#lib/server/db/index.ts';
-import { teams } from '#lib/server/db/schema.ts';
+import { initDb } from '#lib/server/db/index.ts';
+import { seedTeam } from '#lib/server/testing.ts';
 import { GET } from './+server.ts';
-
-function addTeam(league: string, abbreviation: string): void {
-	getDb()
-		.insert(teams)
-		.values({
-			id: `${league}:${abbreviation}`,
-			league,
-			name: `Team ${abbreviation}`,
-			abbreviation,
-			logoUrl: 'https://example.invalid/logo.svg'
-		})
-		.run();
-}
 
 async function sitemap(): Promise<string> {
 	const response = await GET({} as Parameters<typeof GET>[0]);
@@ -30,7 +17,7 @@ beforeEach(() => {
 
 describe('sitemap.xml', () => {
 	it('lists the fixed pages and every team, in both languages', async () => {
-		addTeam('nhl', 'TOR');
+		seedTeam('nhl', 'TOR');
 
 		expect(locs(await sitemap())).toEqual([
 			'https://numbrrs.app/',
@@ -47,9 +34,9 @@ describe('sitemap.xml', () => {
 	it('quotes a team code from a feed instead of trusting it as markup', async () => {
 		// Codes are whatever a league's feed says they are. One that carries XML
 		// syntax must come out as text, not break the document or add to it.
-		addTeam('ohl', 'A&W');
-		addTeam('ohl', '</loc><loc>https://example.com/');
-		addTeam('ohl', `Q"'`);
+		seedTeam('ohl', 'A&W');
+		seedTeam('ohl', '</loc><loc>https://example.com/');
+		seedTeam('ohl', `Q"'`);
 
 		const xml = await sitemap();
 

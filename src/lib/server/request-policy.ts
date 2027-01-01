@@ -1,6 +1,15 @@
-import { isIP } from 'node:net';
+import { isLoopbackKey, isVisitorKey } from '#lib/server/client-ip.ts';
 import { negotiateLocale } from '#lib/i18n/index.ts';
-import { FLY_HOSTNAME, REDIRECT_HOSTNAMES, SITE_ORIGIN } from '#lib/site.ts';
+import { EDGE_ERROR_PATH } from '#lib/edge-errors.ts';
+import { HIT_PATH } from '#lib/edge-hits.ts';
+import {
+	CLIENT_ERROR_PATH,
+	FLY_HOSTNAME,
+	HEALTH_PATH,
+	REDIRECT_HOSTNAMES,
+	SITE_ORIGIN,
+	STATUS_PATH
+} from '#lib/site.ts';
 
 /**
  * Every decision `handle` makes about a request, as functions of plain values:
@@ -86,10 +95,10 @@ export function hostRedirectTarget(url: URL): string | null {
 }
 
 /** Fly's health check, the deploy script and the uptime probe all ask for this. */
-export const HEALTH_ROUTE = '/api/health';
+export const HEALTH_ROUTE = HEALTH_PATH;
 
 /** The fuller report the uptime probe reads: disk, roster age, whether writes land. */
-export const STATUS_ROUTE = '/api/status';
+export const STATUS_ROUTE = STATUS_PATH;
 
 /**
  * Where a request that arrived on Fly's own hostname should be sent, or null to
@@ -153,16 +162,11 @@ const UNLIMITED_ROUTES: ReadonlySet<string> = new Set([
 	// Reports from the Cloudflare Workers. They all arrive from Cloudflare's
 	// addresses, so a count per address would be a count of the whole edge, and
 	// they are admitted by a token instead.
-	'/api/hit',
+	HIT_PATH,
+	EDGE_ERROR_PATH,
 	// Has a tighter limit of its own.
-	'/api/client-error'
+	CLIENT_ERROR_PATH
 ]);
-
-/** What `visitorKey` in client-ip.ts makes of an IPv6 address: its /64. */
-const IPV6_BLOCK = /^[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){3}::\/64$/;
-
-/** 127.0.0.0/8, and the block holding ::1 as `visitorKey` writes it. */
-const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|0:0:0:0::\/64|::1)$/;
 
 /**
  * The key to count a request against, or null if it is not counted at all.
@@ -191,8 +195,7 @@ const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|0:0:0:0::\/64|::1)$/;
 export function rateLimitKey(request: { routeId: string | null; ip: string }): string | null {
 	const { routeId, ip } = request;
 	if (routeId !== null && (UNLIMITED_ROUTES.has(routeId) || isAdminPath(routeId))) return null;
-	if (isIP(ip) === 0 && !IPV6_BLOCK.test(ip)) return null;
-	if (LOOPBACK.test(ip)) return null;
+	if (!isVisitorKey(ip) || isLoopbackKey(ip)) return null;
 	return ip;
 }
 
@@ -304,15 +307,15 @@ export const NO_STORE = 'private, no-store';
  *
  * A load can also opt a single response out (`uncacheable`) — a team page with
  * no roster yet, or the home page while a league's teams are missing, so the
- * edge doesn't keep serving the empty state after the sync lands. That has to be a flag rather than "respect whatever cache-control
- * is already there": SvelteKit stamps `private, no-store` on every __data.json
- * response, and overriding it is what lets client-side navigations between
- * pages be cached at all.
+ * edge doesn't keep serving the empty state after the sync lands. That has to
+ * be a flag rather than "respect whatever cache-control is already there":
+ * SvelteKit stamps `private, no-store` on every __data.json response, and
+ * overriding it is what lets client-side navigations between pages be cached
+ * at all.
  *
  * Only a 200 is offered to shared caches. A 404 for a team that doesn't exist
- * yet, a 500 from a load, or the legacy-URL redirect would otherwise carry the
- * same five-minute invitation as a real page, with nothing but the CDN's own
- * caution keeping an error from outliving its cause.
+ * yet, a 500 from a load, or the legacy-URL redirect would otherwise be kept
+ * for the same twelve hours as a real page, long after its cause had gone.
  */
 export function cacheControlFor(response: {
 	routeId: string | null;

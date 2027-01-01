@@ -1,9 +1,9 @@
 import { NO_STORE } from '#lib/server/request-policy.ts';
-import { currentStatus } from './report.ts';
+import { currentStatus } from '#lib/server/status.ts';
 import type { RequestHandler } from './$types';
 
 /**
- * The machine's own account of itself, for the uptime probe: see report.ts for
+ * The machine's own account of itself, for the uptime probe: see #lib/server/status.ts for
  * what is in it and what is deliberately left out.
  *
  * Always a 200. The body's `ok` and each check's carry the verdict, so the

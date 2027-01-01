@@ -6,19 +6,20 @@ import {
 	isRosterStale,
 	loadRoster
 } from '#lib/server/leagues/index.ts';
+import type { PageServerLoad } from './$types';
 
-export async function load({ params, url, locals, depends }) {
+export const load = (async ({ params, url, locals, depends }) => {
 	// Lets the page re-run just this load while it waits for a roster to arrive.
 	depends('app:roster');
 
-	if (!isLeagueId(params.league)) throw error(404, 'League not found');
+	if (!isLeagueId(params.league)) error(404, 'League not found');
 
 	// Team codes are stored uppercase in every league, so /game/nhl/tor should
 	// find the same team as /game/nhl/TOR instead of 404ing.
 	const code = params.team.toUpperCase();
 
 	const team = await ensureTeam(params.league, code);
-	if (!team) throw error(404, 'Team not found');
+	if (!team) error(404, 'Team not found');
 
 	// Only the stored casing is the team's address, though. Left to answer in
 	// place, every other casing is a second copy of the page that names itself
@@ -27,7 +28,7 @@ export async function load({ params, url, locals, depends }) {
 	// changes, so a /fr prefix and any query string carry over.
 	if (params.team !== code) {
 		const base = url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1);
-		throw redirect(308, base + encodeURIComponent(code) + url.search);
+		redirect(308, base + encodeURIComponent(code) + url.search);
 	}
 
 	// Headers go out before a streamed roster resolves, so whether it will be
@@ -53,4 +54,4 @@ export async function load({ params, url, locals, depends }) {
 	const fresh = !isRosterStale(team);
 	const roster = loadRoster(params.league, code);
 	return { team, roster: fresh ? await roster : roster };
-}
+}) satisfies PageServerLoad;

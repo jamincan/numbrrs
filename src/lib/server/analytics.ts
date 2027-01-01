@@ -4,6 +4,8 @@ import type { RequestEvent } from '@sveltejs/kit';
 import type { Locale } from '#lib/i18n/index.ts';
 import { clientIp } from '#lib/server/client-ip.ts';
 import { getDb } from '#lib/server/db/index.ts';
+import { createRateLimiter } from '#lib/server/rate-limit.ts';
+import { PAGE_RATE_LIMIT } from '#lib/server/request-policy.ts';
 import { events, errors } from '#lib/server/db/schema.ts';
 import { dayKey, isBot, referrerHost, visitorHash } from '#lib/server/telemetry.ts';
 import { OWN_HOSTNAMES } from '#lib/site.ts';
@@ -194,8 +196,11 @@ export function pruneIfDue(now: number, limits: PruneLimits = {}): void {
 	pruneErrors(now, limits);
 }
 
+/** What happened. Only page views so far; gameplay events would join them. */
+export type EventName = 'pageview';
+
 export interface EventInput {
-	name: string;
+	name: EventName;
 	props?: Record<string, unknown>;
 }
 
@@ -317,10 +322,23 @@ export function recordEvent(event: RequestEvent, input: EventInput): void {
  * One transaction for the lot, so a batch costs one commit rather than one per
  * view. Returns how many rows were written. Never throws.
  */
+/**
+ * The edge's views held to the limit a visitor's own requests are held to. A
+ * page the edge serves never reaches the per-address limit, so without this
+ * one client requesting a cached page in a loop would write a row a request,
+ * and past the table's cap push real history out. Views over it are still
+ * served; they are only not counted. Its own limiter, not the one requests
+ * spend, so that counting can never cost a visitor a page.
+ */
+const edgeViewLimiter = createRateLimiter({ ...PAGE_RATE_LIMIT, maxKeys: 5000 });
+
 export function recordEdgeViews(views: { page: EventPage; visitor: EventVisitor }[]): number {
 	if (views.length === 0) return 0;
 	try {
 		const now = Date.now();
+		// `visitor.ip` is already the visitor's key: their address, or its /64.
+		views = views.filter(({ visitor }) => edgeViewLimiter.allow(visitor.ip, now));
+		if (views.length === 0) return 0;
 		// The inserts run on the connection the transaction is open on, so they
 		// are part of it without being handed its handle.
 		const written = getDb().transaction(() => {

@@ -10,15 +10,39 @@ import {
 	singleLine,
 	truncate
 } from '#lib/server/telemetry.ts';
+import type { LeagueId } from '#lib/leagues.ts';
 import { SITE_ORIGIN } from '#lib/site.ts';
+import { neutralizeBackticks, postToDiscord } from '#lib/discord.ts';
 
-type ErrorSource = 'server' | 'client' | 'sync';
+export type ErrorSource = ErrorReport['source'];
 
-export interface ErrorReport {
-	source: ErrorSource;
+/**
+ * Where a sync failure happened, at the grain alerts are grouped by: per league
+ * and kind, never per team, so an upstream outage is one alert with a count
+ * rather than one per team it took down.
+ */
+export type SyncScope = `sync:${'teams' | 'roster'}:${LeagueId}` | 'sync:sweep' | 'sync:full';
+
+/** The path a Worker exception happened on, or bare `edge` when it had none. */
+export type EdgeScope = 'edge' | `edge:${string}`;
+
+/**
+ * A failure to record and maybe announce. `route` is half the fingerprint
+ * (with the message), so it decides which failures count as the same one: a
+ * scope spelled two ways is two alerts. Where it has a fixed shape the type
+ * says so; server and client reports carry a SvelteKit route id or a path, or
+ * one of the server's own scopes, which can be anything.
+ */
+export type ErrorReport = ReportBody &
+	(
+		| { source: 'sync'; route: SyncScope }
+		| { source: 'edge'; route: EdgeScope }
+		| { source: 'server' | 'client'; route?: string | null }
+	);
+
+interface ReportBody {
 	message: string;
 	stack?: string | null;
-	route?: string | null;
 	/**
 	 * The thrown value itself, when the caller still has it. Only its `cause`
 	 * chain is read — `message` and `stack` stay the caller's to choose — so that
@@ -47,10 +71,11 @@ const QUIET_RESET_MS = 24 * HOUR_MS;
  * upstream outage failing every league at once.
  *
  * Separate budgets because the sources are not equally trustworthy or equally
- * urgent: `client` reports are anonymous POSTs and `sync` failures arrive in
- * batches, and neither should be able to spend the pings a server error needs.
+ * urgent: `client` reports are anonymous POSTs, `sync` failures arrive in
+ * batches, and `edge` ones come from every Cloudflare data centre the Worker
+ * runs in at once; none should be able to spend the pings a server error needs.
  */
-const HOURLY_BUDGET: Record<ErrorSource, number> = { server: 3, sync: 2, client: 1 };
+const HOURLY_BUDGET: Record<ErrorSource, number> = { server: 3, sync: 2, edge: 2, client: 1 };
 
 /**
  * Everything below is per-process and resets on a restart — a deploy, or a
@@ -58,7 +83,12 @@ const HOURLY_BUDGET: Record<ErrorSource, number> = { server: 3, sync: 2, client:
  * pings, and the escalation loses only its memory: after a restart
  * `errors.notified_at` still enforces the first step.
  */
-const budgetSpent: Record<ErrorSource, number[]> = { server: [], sync: [], client: [] };
+const budgetSpent: Record<ErrorSource, number[]> = {
+	server: [],
+	sync: [],
+	edge: [],
+	client: []
+};
 
 interface PingHistory {
 	/** Pings in the current run of occurrences. */
@@ -385,21 +415,8 @@ function announceSuppressed(now: number): void {
 	);
 }
 
-/**
- * Visually close to a backtick but not one Discord's Markdown parses as a code
- * fence or inline-code delimiter. `source: 'client'` content comes straight off
- * a POST body anyone can send (`api/client-error/+server.ts`), so a backtick in
- * there can close a fence early and turn the rest of the payload into rendered
- * Markdown instead of literal text.
- */
-const BACKTICK_LOOKALIKE = 'ˋ';
-
-function neutralizeBackticks(value: string): string {
-	return value.replaceAll('`', BACKTICK_LOOKALIKE);
-}
-
 function formatAlert(alert: Alert, count: number, unrecorded: string | null): string {
-	// 'server' and 'sync' never carry attacker-supplied text; 'client' does, so
+	// 'server', 'sync' and 'edge' never carry attacker-supplied text; 'client' does, so
 	// it's worth flagging at a glance rather than making a reader infer trust
 	// from the source label alone.
 	const sourceLabel = alert.source === 'client' ? 'client (unauthenticated)' : alert.source;
@@ -434,24 +451,14 @@ async function post(content: string): Promise<boolean> {
 	const webhook = ALERT_WEBHOOK_URL;
 	if (!webhook) return false;
 
-	let ok = false;
-	let detail: string;
-	try {
-		const res = await fetch(webhook, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			// Stops the message from pinging anything, regardless of the escaping
-			// above — the documented way to neutralize @everyone/@here/@role/@user.
-			body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-			signal: AbortSignal.timeout(5000)
-		});
-		ok = res.ok;
-		detail = `HTTP ${res.status}`;
-	} catch (err) {
-		// Some fetch errors quote the URL they failed on, and this URL is a
-		// credential: anyone holding it can post to the channel.
-		detail = truncate(singleLine(describeCause(err)).replaceAll(webhook, '<webhook>'), 200);
-	}
+	// `source: 'client'` text comes straight off a POST body anyone can send; the
+	// escaping in formatAlert and the rules in #lib/discord are what make it safe.
+	const { ok, detail } = await postToDiscord(
+		(url, init) => fetch(url, init),
+		webhook,
+		content,
+		5000
+	);
 
 	lastWebhookResult = { at: Date.now(), ok, detail };
 	if (!ok) console.error(`Alert webhook failed: ${detail}`);

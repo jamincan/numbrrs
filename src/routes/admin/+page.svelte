@@ -1,8 +1,9 @@
 <script lang="ts">
+	import type { PageProps } from './$types';
 	import { enhance } from '$app/forms';
 	import { refreshAll } from '$app/navigation';
 
-	let { data, form } = $props();
+	let { data, form }: PageProps = $props();
 
 	const stats = $derived(data.state === 'open' ? data.stats : null);
 	const sync = $derived(data.state === 'open' ? data.sync : null);

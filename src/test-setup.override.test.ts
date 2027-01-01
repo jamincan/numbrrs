@@ -9,14 +9,11 @@ import { isAuthenticated, startSession } from './lib/server/admin.ts';
  * global placeholder for everything that file imports. This is the pattern
  * test-setup.ts documents, kept here as a test so the documentation can't rot.
  */
-vi.mock('$app/env/private', () => ({
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV,
 	ALERT_WEBHOOK_URL: 'https://discord.test/api/webhooks/1/fake',
 	ADMIN_TOKEN: 'a-token-that-exists-only-in-this-test-file',
-	ADMIN_DIRECT: true,
-	EDGE_TOKEN: undefined,
-	CLOUDFLARE_PURGE_TOKEN: undefined,
-	CLOUDFLARE_ZONE_ID: undefined,
-	DATABASE_URL: ':memory:'
+	ADMIN_DIRECT: true
 }));
 
 describe("a test file's own environment mock", () => {

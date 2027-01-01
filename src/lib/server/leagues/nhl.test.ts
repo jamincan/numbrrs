@@ -1,12 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LeagueTeam } from './types';
+import type { LeagueTeam } from './types.ts';
 
-// A failed standings fetch is reported, and the real reportError posts to a
-// Discord webhook when one is configured. Nothing here may reach it.
-const reportError = vi.hoisted(() => vi.fn());
-vi.mock('../alerts', () => ({ reportError }));
-
-const { nhlAdapter, retryAfterMs } = await import('./nhl');
+const { nhlAdapter } = await import('./nhl.ts');
 
 const TOR: LeagueTeam = { code: 'TOR', name: 'Toronto Maple Leafs', logoUrl: '' };
 
@@ -36,7 +31,6 @@ function serve(respond: () => Response | Promise<Response>): string[] {
 }
 
 beforeEach(() => {
-	reportError.mockClear();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -304,28 +298,6 @@ describe('nhlAdapter.fetchRoster', () => {
 	});
 });
 
-describe('retryAfterMs', () => {
-	const NOW = Date.UTC(2026, 10, 21, 12, 0, 0);
-
-	it('reads a number of seconds', () => {
-		expect(retryAfterMs('120', NOW)).toBe(120_000);
-		expect(retryAfterMs(' 0 ', NOW)).toBe(0);
-	});
-
-	it('reads an HTTP date as the time left until it', () => {
-		expect(retryAfterMs('Sat, 21 Nov 2026 12:00:30 GMT', NOW)).toBe(30_000);
-		// Already past: retry now, not a negative wait.
-		expect(retryAfterMs('Sat, 21 Nov 2026 11:59:00 GMT', NOW)).toBe(0);
-	});
-
-	it('falls back to a minute for a missing or unreadable value', () => {
-		expect(retryAfterMs(null, NOW)).toBe(60_000);
-		expect(retryAfterMs('', NOW)).toBe(60_000);
-		expect(retryAfterMs('soon', NOW)).toBe(60_000);
-		expect(retryAfterMs('-5', NOW)).toBe(60_000);
-	});
-});
-
 describe('nhlAdapter.fetchTeams', () => {
 	const standing = (code: string, overrides: Record<string, unknown> = {}) => ({
 		teamAbbrev: { default: code },
@@ -364,7 +336,6 @@ describe('nhlAdapter.fetchTeams', () => {
 				logoUrl: 'https://assets.nhle.com/logos/TOR.svg'
 			}
 		]);
-		expect(reportError).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -372,10 +343,23 @@ describe('nhlAdapter.fetchTeams', () => {
 		['the standings change shape', () => Response.json({ standings: [{ teamAbbrev: 'TOR' }] })],
 		['the standings are empty', () => Response.json({ standings: [] })],
 		['the network is down', () => Promise.reject(new Error('socket hang up'))]
-	])('falls back to the static team list when %s', async (_name, respond) => {
+	])('fails, for the sync layer to handle, when %s', async (_name, respond) => {
 		serve(respond);
 
-		const teams = await nhlAdapter.fetchTeams();
+		// The sync layer decides between the stored teams and the built-in list;
+		// the adapter only says the live list couldn't be had.
+		await expect(nhlAdapter.fetchTeams()).rejects.toThrow();
+	});
+
+	it('names the cause in its failure', async () => {
+		serve(() => new Response('', { status: 500 }));
+		await expect(nhlAdapter.fetchTeams()).rejects.toThrow('standings returned 500');
+		serve(() => Response.json({ standings: [] }));
+		await expect(nhlAdapter.fetchTeams()).rejects.toThrow('standings returned no teams');
+	});
+
+	it('has the 32 franchises built in, for a cold database', () => {
+		const teams = nhlAdapter.fallbackTeams?.() ?? [];
 
 		expect(teams).toHaveLength(32);
 		expect(teams.find((t) => t.code === 'TOR')).toEqual({
@@ -385,27 +369,8 @@ describe('nhlAdapter.fetchTeams', () => {
 		});
 	});
 
-	it('reports the fallback once per fetch, under one fingerprint whatever the cause', async () => {
-		serve(() => new Response('', { status: 500 }));
-		await nhlAdapter.fetchTeams();
-		serve(() => Response.json({ standings: [] }));
-		await nhlAdapter.fetchTeams();
-
-		expect(reportError).toHaveBeenCalledTimes(2);
-		const [first, second] = reportError.mock.calls.map(([report]) => report);
-		// The fingerprint is built from source, message and route, so those must
-		// not vary with the cause; the cause travels in the stack.
-		expect(first.source).toBe('sync');
-		expect(first.route).toBe('sync:teams:nhl');
-		expect(second.message).toBe(first.message);
-		expect(second.route).toBe(first.route);
-		expect(first.stack).toContain('500');
-		expect(second.stack).toContain('no teams');
-	});
-
 	// A team can't be skipped the way a player can: a team missing from the list
-	// is deleted. So one unusable row fails the live list as a whole, and the
-	// static list — always all 32, so never a shrunken league — takes over.
+	// is deleted. So one unusable row fails the live list as a whole.
 	it.each([
 		['is lowercase', standing('tor')],
 		['has punctuation in it', standing('T/R')],
@@ -417,15 +382,10 @@ describe('nhlAdapter.fetchTeams', () => {
 			'comes with a French name past the cap',
 			standing('TOR', { teamName: { default: 'Toronto', fr: 'T'.repeat(81) } })
 		]
-	])('falls back to the static team list when a team code %s', async (_name, bad) => {
+	])('fails the whole list when a team code %s', async (_name, bad) => {
 		serve(() => Response.json({ standings: [standing('BOS'), bad, standing('MTL')] }));
 
-		const teams = await nhlAdapter.fetchTeams();
-
-		expect(teams).toHaveLength(32);
-		expect(teams.map((t) => t.code)).toContain('TOR');
-		expect(reportError).toHaveBeenCalledTimes(1);
-		expect(reportError.mock.calls[0]?.[0].stack).toContain('NHL standings schema mismatch');
+		await expect(nhlAdapter.fetchTeams()).rejects.toThrow('NHL standings schema mismatch');
 	});
 
 	it('accepts codes and names at the edges of what is allowed', async () => {
@@ -445,7 +405,6 @@ describe('nhlAdapter.fetchTeams', () => {
 
 		expect(teams.map((t) => t.code)).toEqual(['ABCD1234', 'MTL', 'NY']);
 		expect(teams[1]?.name).toHaveLength(80);
-		expect(reportError).not.toHaveBeenCalled();
 	});
 
 	it('builds the logo address itself when the feed’s is unusable', async () => {

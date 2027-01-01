@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { closeDb, databasePath, getDb, initDb } from './index';
-import { players, teams } from './schema';
+import { closeDb, databasePath, getDb, initDb } from './index.ts';
+import { players, teams } from './schema.ts';
 
 const scratch: string[] = [];
 

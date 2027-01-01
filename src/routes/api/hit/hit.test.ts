@@ -10,16 +10,11 @@ const TOKEN = 'unit-test-edge-token-0123456789abcdef-not-a-real-secret';
 
 const env = vi.hoisted(() => ({ edgeToken: undefined as string | undefined }));
 
-vi.mock('$app/env/private', () => ({
-	ALERT_WEBHOOK_URL: undefined,
-	ADMIN_TOKEN: undefined,
-	ADMIN_DIRECT: false,
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV,
 	get EDGE_TOKEN() {
 		return env.edgeToken;
-	},
-	CLOUDFLARE_PURGE_TOKEN: undefined,
-	CLOUDFLARE_ZONE_ID: undefined,
-	DATABASE_URL: ':memory:'
+	}
 }));
 
 // The real `match` asks SvelteKit's router, which exists only inside a running
@@ -49,7 +44,7 @@ vi.mock('$app/paths', () => ({
 	}
 }));
 
-const { POST } = await import('./+server');
+const { POST } = await import('./+server.ts');
 
 const BROWSER = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
 const VISITOR_IP = '203.0.113.7';
@@ -119,6 +114,20 @@ beforeEach(() => {
 });
 
 describe('POST /api/hit', () => {
+	describe('a visitor past the request limit', () => {
+		it('has only the first 120 views in a minute counted', async () => {
+			const flood = Array.from({ length: 130 }, () => hit({ ip: '192.0.2.200' }));
+			for (let i = 0; i < flood.length; i += MAX_HITS) {
+				expect((await send(flood.slice(i, i + MAX_HITS))).status).toBe(204);
+			}
+
+			expect(recorded()).toHaveLength(120);
+			// Another visitor is counted as usual.
+			await send([hit({ ip: '192.0.2.201' })]);
+			expect(recorded()).toHaveLength(121);
+		});
+	});
+
 	describe('who may report', () => {
 		it('records a report that carries the secret, and answers 204 with nothing', async () => {
 			const response = await send([hit()]);

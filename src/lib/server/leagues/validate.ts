@@ -1,4 +1,7 @@
 import { z, type ZodType } from 'zod';
+import { messageOf } from '#lib/errors.ts';
+import { FeedHttpError } from './http.ts';
+import type { RosterResult } from './types.ts';
 
 /*
  * Content limits for feed values, on top of the shape checks in each adapter.
@@ -77,6 +80,27 @@ export class FeedSchemaError extends Error {
 		super(`${context} schema mismatch — ${detail}`);
 		this.name = 'FeedSchemaError';
 	}
+}
+
+/**
+ * What a failed roster request means to the sync layer, from whatever it
+ * threw. The one place that decides it, for every league:
+ *
+ * - a 429 is a blip with a wait attached, which pauses the whole league;
+ * - a 404 is a roster that isn't there, which asking again soon won't change;
+ * - any other status, and a request that never got an answer, is a blip;
+ * - a feed in a shape the app doesn't know is a change, never retried soon.
+ */
+export function rosterFailure(err: unknown): Extract<RosterResult, { ok: false }> {
+	const detail = messageOf(err);
+	if (err instanceof FeedSchemaError) return { ok: false, reason: 'invalid', detail };
+	if (err instanceof FeedHttpError) {
+		if (err.status === 404) return { ok: false, reason: 'not-found', detail };
+		if (err.retryAfter !== undefined) {
+			return { ok: false, reason: 'transient', retryAfter: err.retryAfter, detail };
+		}
+	}
+	return { ok: false, reason: 'transient', detail };
 }
 
 /** Past a handful, listing issues stops being a diagnosis and starts being noise. */

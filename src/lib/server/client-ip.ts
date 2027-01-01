@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type { RequestEvent } from '@sveltejs/kit';
 import { isCloudflareIp } from '#lib/server/cloudflare-ips.ts';
+import { parseIp } from '#lib/server/ip.ts';
 import { SITE_ORIGIN } from '#lib/site.ts';
 
 const CANONICAL_HOST = new URL(SITE_ORIGIN).hostname;
@@ -47,7 +48,10 @@ const CANONICAL_HOST = new URL(SITE_ORIGIN).hostname;
  * The result identifies a visitor rather than an interface, so it is not always
  * a bare address: see `visitorKey`.
  */
-export function clientIp(event: RequestEvent): string {
+/** The parts of a request `clientIp` reads. Any `RequestEvent` is one. */
+export type ClientIpSource = Pick<RequestEvent, 'request' | 'url' | 'getClientAddress'>;
+
+export function clientIp(event: ClientIpSource): string {
 	const flyIp = event.request.headers.get('fly-client-ip')?.trim();
 
 	if (flyIp && isCloudflareIp(flyIp) && event.url.hostname === CANONICAL_HOST) {
@@ -89,46 +93,43 @@ export function clientIp(event: RequestEvent): string {
  * fallbacks can produce that, and a stable odd key is better there than none.
  */
 export function visitorKey(address: string): string {
-	if (isIP(address) !== 6) return address;
-
-	const groups = ipv6Groups(address);
-	if (!groups) return address;
-
-	const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
-	if (g0 + g1 + g2 + g3 + g4 === 0 && g5 === 0xffff) {
-		return `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`;
+	const ip = parseIp(address);
+	if (ip === null) return address;
+	if (ip.bits === 32) {
+		return [24n, 16n, 8n, 0n].map((shift) => (ip.value >> shift) & 0xffn).join('.');
 	}
-
-	return `${[g0, g1, g2, g3].map((group) => group.toString(16)).join(':')}::/64`;
+	const block = ip.value >> 64n;
+	const groups = [48n, 32n, 16n, 0n].map((shift) => ((block >> shift) & 0xffffn).toString(16));
+	return `${groups.join(':')}::/64`;
 }
 
-type Ipv6Groups = [number, number, number, number, number, number, number, number];
+/** What `visitorKey` appends to the block an IPv6 visitor is keyed by. */
+const BLOCK_SUFFIX = '/64';
+
+/** The address part of a key: the key itself, or the block's first address. */
+function keyAddress(key: string): string {
+	return key.endsWith(BLOCK_SUFFIX) ? key.slice(0, -BLOCK_SUFFIX.length) : key;
+}
 
 /**
- * The eight 16-bit groups of an address `isIP` has already called IPv6, so this
- * only has to undo the notation's shorthands, not validate it.
+ * Whether `key` is what `visitorKey` makes of a real address, as opposed to
+ * something it passed through untouched because it could not read it.
  */
-function ipv6Groups(address: string): Ipv6Groups | null {
-	// A zone ('fe80::1%eth0') names a local interface, not part of the address.
-	let text = address.split('%')[0] ?? address;
+export function isVisitorKey(key: string): boolean {
+	// Typed as a string, but adapter-node hands back undefined for a socket that
+	// has already closed.
+	if (typeof key !== 'string') return false;
+	return parseIp(keyAddress(key)) !== null && visitorKey(keyAddress(key)) === key;
+}
 
-	// A dotted quad may stand in for the last two groups.
-	const lastColon = text.lastIndexOf(':');
-	const tail = text.slice(lastColon + 1);
-	if (tail.includes('.')) {
-		const [a = 0, b = 0, c = 0, d = 0] = tail.split('.').map(Number);
-		text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
-	}
-
-	// '::' stands for however many zero groups bring the total to eight.
-	const [head = '', rest] = text.split('::');
-	const before = head === '' ? [] : head.split(':');
-	const after = rest === undefined || rest === '' ? [] : rest.split(':');
-	const missing = rest === undefined ? 0 : 8 - before.length - after.length;
-
-	const groups = [...before, ...Array<string>(Math.max(missing, 0)).fill('0'), ...after].map(
-		(group) => parseInt(group, 16)
-	);
-	if (groups.length !== 8 || groups.some((group) => !Number.isInteger(group))) return null;
-	return groups as Ipv6Groups;
+/**
+ * Whether `key` is the machine itself: 127.0.0.0/8, or the block holding ::1.
+ * Behind Fly's proxy no visitor can have either, so a request with one is the
+ * server being run locally.
+ */
+export function isLoopbackKey(key: string): boolean {
+	if (!isVisitorKey(key)) return false;
+	const ip = parseIp(keyAddress(key));
+	if (ip === null) return false;
+	return ip.bits === 32 ? ip.value >> 24n === 127n : ip.value >> 64n === 0n;
 }

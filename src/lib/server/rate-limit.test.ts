@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRateLimiter } from './rate-limit';
+import { createRateLimiter } from './rate-limit.ts';
 
 const MINUTE = 60 * 1000;
 
@@ -158,6 +158,17 @@ describe('createRateLimiter', () => {
 			for (let i = 0; i < 500; i++) limiter.allow(`flood-${i}`, i);
 
 			expect(limiter.size()).toBeLessThanOrEqual(11);
+		});
+
+		it('evicts with room to spare, so a flood does not sort on every request', () => {
+			const limiter = createRateLimiter({ limit: 5, windowMs: MINUTE, maxKeys: 100 });
+			for (let i = 0; i < 101; i++) limiter.allow(`flood-${i}`, i);
+			// Over the ceiling once: trimmed to ninety, the least recent gone.
+			expect(limiter.size()).toBe(90);
+
+			// Room for ten more before the next trim.
+			for (let i = 101; i < 111; i++) limiter.allow(`flood-${i}`, i);
+			expect(limiter.size()).toBe(100);
 		});
 
 		it('evicts the least recently seen first', () => {

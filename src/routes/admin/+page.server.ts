@@ -3,24 +3,16 @@ import { and, desc, eq, gte, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { ALERT_WEBHOOK_URL, ADMIN_DIRECT, ADMIN_TOKEN } from '$app/env/private';
 import type { ServedBy } from '#lib/server/analytics.ts';
 import { dayKey } from '#lib/server/telemetry.ts';
-import {
-	endSession,
-	isAuthenticated,
-	loginDelay,
-	startSession,
-	tokenMatches
-} from '#lib/server/admin.ts';
+import { endSession, isAuthenticated, loginDelay, startSession } from '#lib/server/admin.ts';
+import { tokenMatches } from '#lib/server/tokens.ts';
 import { clientIp } from '#lib/server/client-ip.ts';
 import { createRateLimiter } from '#lib/server/rate-limit.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { errors, events, syncState, teams } from '#lib/server/db/schema.ts';
-import {
-	fullSyncStatus,
-	isRosterStale,
-	syncRostersOnce,
-	teamListKey
-} from '#lib/server/leagues/index.ts';
+import { teamListKey } from '#lib/server/db/sync-keys.ts';
+import { fullSyncStatus, rosterFreshness, syncRostersOnce } from '#lib/server/leagues/index.ts';
 import { LEAGUES } from '#lib/leagues.ts';
+import type { PageServerLoad, Actions } from './$types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 30;
@@ -59,18 +51,18 @@ function syncPanel() {
 			.where(eq(teams.league, league.id))
 			.all();
 
-		const synced = rows.filter((r) => r.rosterSyncedAt != null).map((r) => r.rosterSyncedAt!);
+		const freshness = rosterFreshness(rows);
 		return {
 			id: league.id,
 			label: league.label.en,
-			teams: rows.length,
+			teams: freshness.teams,
 			// The sync layer's own answer, so this counts exactly the teams the next
 			// sweep will refresh — never-synced and emptied ones included.
-			stale: rows.filter(isRosterStale).length,
+			stale: freshness.stale,
 			// Only meaningful once every team has been synced at least once —
 			// otherwise "oldest" would quietly ignore the ones that have no
 			// timestamp at all. The stale count covers those.
-			oldestRoster: synced.length === rows.length && synced.length > 0 ? Math.min(...synced) : null,
+			oldestRoster: freshness.neverSynced === 0 ? freshness.oldestSyncedAt : null,
 			// A list that has only ever failed is recorded with a timestamp of 0,
 			// which is "never", not a date in 1970.
 			teamListSyncedAt: listSyncedAt.get(teamListKey(league.id)) || null,
@@ -279,14 +271,14 @@ function stats() {
 	};
 }
 
-export async function load({ cookies }) {
+export const load = (async ({ cookies }) => {
 	// On every state, the login screen included, so a switch left on can't go
 	// unnoticed.
 	const directAccess = ADMIN_DIRECT;
 	if (!ADMIN_TOKEN) return { state: 'unconfigured' as const, directAccess };
 	if (!isAuthenticated(cookies)) return { state: 'locked' as const, directAccess };
 	return { state: 'open' as const, directAccess, stats: stats(), sync: syncPanel() };
-}
+}) satisfies PageServerLoad;
 
 /**
  * Deliberately per-IP only. A ceiling shared across addresses would let anyone
@@ -344,4 +336,4 @@ export const actions = {
 		const { started } = syncRostersOnce();
 		return { message: started ? 'Sync started.' : 'A sync was already running.' };
 	}
-};
+} satisfies Actions;

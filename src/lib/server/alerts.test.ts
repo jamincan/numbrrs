@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
-import { errors } from './db/schema';
-import { fingerprintOf } from './telemetry';
+import { errors } from './db/schema.ts';
+import { fingerprintOf } from './telemetry.ts';
+import { UNSET_ENV } from './test-env.ts';
+
+/** What `post` in alerts.ts sends to the webhook. */
+interface DiscordPost {
+	content: string;
+	allowed_mentions: unknown;
+}
 
 // Never a real webhook: this file exists to make reportError post, so the URL
 // is a reserved name that cannot resolve and fetch is replaced in every test.
@@ -11,8 +18,8 @@ const WEBHOOK = 'https://example.invalid/webhook/secret-token';
 const HOUR = 60 * 60 * 1000;
 const START = Date.UTC(2026, 10, 21, 12, 0, 0);
 
-type Alerts = typeof import('./alerts');
-type DbModule = typeof import('./db');
+type Alerts = typeof import('./alerts.ts');
+type DbModule = typeof import('./db/index.ts');
 
 let alerts: Alerts;
 let db: DbModule;
@@ -26,18 +33,10 @@ let fetchMock: Mock<(url: string, init: RequestInit) => Promise<Response>>;
  */
 async function load(webhook: string): Promise<void> {
 	vi.resetModules();
-	vi.doMock('$app/env/private', () => ({
-		ALERT_WEBHOOK_URL: webhook,
-		ADMIN_TOKEN: undefined,
-		ADMIN_DIRECT: false,
-		EDGE_TOKEN: undefined,
-		CLOUDFLARE_PURGE_TOKEN: undefined,
-		CLOUDFLARE_ZONE_ID: undefined,
-		DATABASE_URL: ':memory:'
-	}));
-	db = await import('./db');
+	vi.doMock('$app/env/private', () => ({ ...UNSET_ENV, ALERT_WEBHOOK_URL: webhook }));
+	db = await import('./db/index.ts');
 	db.initDb(new Database(':memory:'));
-	alerts = await import('./alerts');
+	alerts = await import('./alerts.ts');
 }
 
 function advance(ms: number): void {
@@ -50,7 +49,9 @@ async function settle(): Promise<void> {
 }
 
 function posted(): string[] {
-	return fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).content as string);
+	return fetchMock.mock.calls.map(
+		([, init]) => (JSON.parse(String(init.body)) as DiscordPost).content
+	);
 }
 
 function rowFor(fingerprint: string) {
@@ -114,9 +115,14 @@ describe('recording', () => {
 			cause: new Error('connect ECONNREFUSED', { cause: 'socket closed' })
 		});
 
-		const id = alerts.reportError({ source: 'sync', message: 'Sync failed', route: 's', error });
+		const id = alerts.reportError({
+			source: 'sync',
+			message: 'Sync failed',
+			route: 'sync:full',
+			error
+		});
 
-		expect(id).toBe(fingerprintOf('sync', 'Sync failed', 's'));
+		expect(id).toBe(fingerprintOf('sync', 'Sync failed', 'sync:full'));
 		expect(rowFor(id)?.message).toBe(
 			'Sync failed — caused by: connect ECONNREFUSED — caused by: socket closed'
 		);
@@ -182,7 +188,7 @@ describe('the Discord message', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		const [url, init] = fetchMock.mock.calls[0]!;
 		expect(url).toBe(WEBHOOK);
-		const body = JSON.parse(String(init.body));
+		const body = JSON.parse(String(init.body)) as DiscordPost;
 		expect(body.allowed_mentions).toEqual({ parse: [] });
 		// The only backticks left are the ones the formatter put there itself: one
 		// pair around the route, two fences around the body.
@@ -195,6 +201,7 @@ describe('the Discord message', () => {
 			source: 'sync',
 			message: 'Sync failed',
 			stack: 'TypeError: fetch failed\n    at x',
+			route: 'sync:full',
 			error: new Error('fetch failed', { cause: new Error('ETIMEDOUT') })
 		});
 		await settle();
@@ -264,10 +271,10 @@ describe('cooldown per fingerprint', () => {
 		const client = new Database(':memory:');
 		const previous = rowFor(id)!;
 		vi.resetModules();
-		db = await import('./db');
+		db = await import('./db/index.ts');
 		db.initDb(client);
 		db.getDb().insert(errors).values(previous).run();
-		alerts = await import('./alerts');
+		alerts = await import('./alerts.ts');
 
 		advance(30 * 60 * 1000);
 		alerts.reportError(report);
@@ -284,7 +291,13 @@ describe('cooldown per fingerprint', () => {
 describe('budget per source', () => {
 	function burst(source: 'server' | 'sync' | 'client', count: number): void {
 		for (let i = 0; i < count; i++) {
-			alerts.reportError({ source, message: `${source} fault`, route: `/${source}/${i}` });
+			// Each a fault of its own. A sync scope is one of a few fixed values, so
+			// sync faults are told apart by message instead.
+			alerts.reportError(
+				source === 'sync'
+					? { source, message: `sync fault ${i}`, route: 'sync:full' }
+					: { source, message: `${source} fault`, route: `/${source}/${i}` }
+			);
 		}
 	}
 

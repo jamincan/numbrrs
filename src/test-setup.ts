@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, vi } from 'vitest';
+import { UNSET_ENV } from '#lib/server/test-env.ts';
 
 /**
  * Two guards, each of which would have been enough on its own to stop the
@@ -14,56 +15,34 @@ import { afterEach, beforeEach, vi } from 'vitest';
  * is the only version of this that does not depend on what happens to be
  * exported in the terminal the tests were started from.
  *
- * Every variable declared in src/env.ts has to appear here (the `satisfies`
- * below and the canary in test-setup.test.ts both check), and each is what the
- * app sees when the variable is unset — except the database, which is pointed
- * at memory so nothing can open a real file.
+ * What it is replaced with is `UNSET_ENV` (#lib/server/test-env.ts): every
+ * variable declared in src/env.ts (its `satisfies` and the canary in
+ * test-setup.test.ts both check), each as the app sees it when unset, except
+ * the database, which is pointed at memory so nothing can open a real file.
  *
  * A test that needs a value declares its own mock, which replaces this one for
  * that file. Everything the file imports sees it, however deep:
  *
- *     vi.mock('$app/env/private', () => ({
- *         ALERT_WEBHOOK_URL: 'https://discord.test/api/webhooks/1/fake',
- *         ADMIN_TOKEN: undefined,
- *         ADMIN_DIRECT: false,
- *         EDGE_TOKEN: undefined,
- *         CLOUDFLARE_PURGE_TOKEN: undefined,
- *         CLOUDFLARE_ZONE_ID: undefined,
- *         DATABASE_URL: ':memory:'
+ *     vi.mock('$app/env/private', async () => ({
+ *         ...(await import('#lib/server/test-env.ts')).UNSET_ENV,
+ *         ALERT_WEBHOOK_URL: 'https://discord.test/api/webhooks/1/fake'
  *     }));
  *
- * List all seven: a mock is the whole module, and reading an export it lacks is
- * an error rather than a fall-through to this one. To change a value between
+ * Spread `UNSET_ENV` rather than listing values: a mock is the whole module,
+ * and reading an export it lacks is an error rather than a fall-through to
+ * this one. To change a value between
  * tests, have the factory return getters over a `vi.hoisted` object (see
  * hooks.server.test.ts). Never reach for `vi.importActual` on this module —
  * that is the one way to get the real values back. A test using a webhook URL
  * also has to supply its own `fetch`, or guard 2 rejects the call.
  */
-vi.mock(
-	'$app/env/private',
-	() =>
-		({
-			ALERT_WEBHOOK_URL: undefined,
-			ADMIN_TOKEN: undefined,
-			ADMIN_DIRECT: false,
-			EDGE_TOKEN: undefined,
-			CLOUDFLARE_PURGE_TOKEN: undefined,
-			CLOUDFLARE_ZONE_ID: undefined,
-			DATABASE_URL: ':memory:'
-		}) satisfies typeof import('$app/env/private')
-);
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV
+}));
 
 // Nothing in src/ reads these from process.env, and this keeps it that way from
 // mattering: a value exported in the shell is gone before any test can look.
-for (const name of [
-	'ALERT_WEBHOOK_URL',
-	'ADMIN_TOKEN',
-	'ADMIN_DIRECT',
-	'EDGE_TOKEN',
-	'CLOUDFLARE_PURGE_TOKEN',
-	'CLOUDFLARE_ZONE_ID',
-	'DATABASE_URL'
-]) {
+for (const name of Object.keys(UNSET_ENV)) {
 	delete process.env[name];
 }
 

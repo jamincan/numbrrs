@@ -5,7 +5,7 @@ export interface LeagueTeam {
 	code: string; // short code used in URLs, e.g. "TOR"
 	name: string; // e.g. "Toronto Sceptres"
 	/** French name, when the league's feed publishes one (the NHL does). */
-	nameFr?: string;
+	nameFr?: string | undefined;
 	logoUrl: string;
 }
 
@@ -43,6 +43,11 @@ export interface LeagueAdapter {
 	id: LeagueId;
 	/** The full set of active teams. Throw on failure — the sync layer skips the league. */
 	fetchTeams(): Promise<LeagueTeam[]>;
+	/**
+	 * A built-in list to use when `fetchTeams` fails and nothing is stored, so a
+	 * cold database still gets the league. Never used over stored teams.
+	 */
+	fallbackTeams?(): LeagueTeam[];
 	/** Never throws: failures are reported through the result. */
 	fetchRoster(team: LeagueTeam): Promise<RosterResult>;
 }

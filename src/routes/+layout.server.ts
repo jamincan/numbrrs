@@ -1,4 +1,5 @@
 import { isLocale, localeFromPath } from '#lib/i18n/index.ts';
+import type { LayoutServerLoad } from './$types';
 
 // The URL owns the locale (see hooks.server.ts); this hands it to the root
 // layout so the very first render is already in the right language. It is
@@ -13,6 +14,6 @@ import { isLocale, localeFromPath } from '#lib/i18n/index.ts';
 // there are no params, so `params.lang` is undefined even on /fr/... Defaulting
 // to English there would hand a French visitor an English 404. Reading `url`
 // only in that branch keeps it out of the dependency set on every other page.
-export function load({ params, url }) {
+export const load = (({ params, url }) => {
 	return { locale: isLocale(params.lang) ? params.lang : localeFromPath(url.pathname) };
-}
+}) satisfies LayoutServerLoad;

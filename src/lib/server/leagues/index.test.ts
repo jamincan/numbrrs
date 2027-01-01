@@ -1,43 +1,48 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { and, eq } from 'drizzle-orm';
-import { getDb, initDb } from '../db';
-import { teams, players, syncState } from '../db/schema';
-import { teamDbId, type LeagueId } from '#lib/leagues.ts';
-import { inBackoff } from './backoff';
-import type { LeagueAdapter, LeagueTeam, LeaguePlayer, RosterResult } from './types';
+import { getDb, initDb } from '#lib/server/db/index.ts';
+import { teams, players, syncState } from '#lib/server/db/schema.ts';
+import { rosterKey, teamListKey, type SyncKey } from '#lib/server/db/sync-keys.ts';
+import { seedPlayer, seedTeam } from '#lib/server/testing.ts';
+import { LEAGUE_IDS, type LeagueId } from '#lib/leagues.ts';
+
+/** Every league but the NHL, for tests that leave only the NHL to sync. */
+const OTHER_LEAGUES = LEAGUE_IDS.filter((league) => league !== 'nhl');
+import { PERMANENT_FAILURE_COUNT, inBackoff } from './backoff.ts';
+import type { ErrorReport } from '#lib/server/alerts.ts';
+import type { LeagueAdapter, LeagueTeam, LeaguePlayer, RosterResult } from './types.ts';
 
 // Mocked so ensureTeam/ensureTeams/loadRoster — which build their adapter list
 // from these modules at import time — can be driven by tests without any
 // network. Declared with vi.hoisted because vi.mock factories run before the
 // rest of this file's top-level code.
-const nhlFetchTeams = vi.hoisted(() => vi.fn());
-const nhlFetchRoster = vi.hoisted(() => vi.fn());
+const nhlFetchTeams = vi.hoisted(() => vi.fn<LeagueAdapter['fetchTeams']>());
+const nhlFetchRoster = vi.hoisted(() => vi.fn<LeagueAdapter['fetchRoster']>());
 
-vi.mock('./nhl', () => ({
+vi.mock('./nhl.ts', () => ({
 	nhlAdapter: { id: 'nhl', fetchTeams: nhlFetchTeams, fetchRoster: nhlFetchRoster }
 }));
-vi.mock('./pwhl', () => ({
+vi.mock('./pwhl.ts', () => ({
 	pwhlAdapter: { id: 'pwhl', fetchTeams: vi.fn().mockResolvedValue([]), fetchRoster: vi.fn() }
 }));
-vi.mock('./chl', () => ({
+vi.mock('./chl.ts', () => ({
 	whlAdapter: { id: 'whl', fetchTeams: vi.fn().mockResolvedValue([]), fetchRoster: vi.fn() },
 	ohlAdapter: { id: 'ohl', fetchTeams: vi.fn().mockResolvedValue([]), fetchRoster: vi.fn() },
 	qmjhlAdapter: { id: 'qmjhl', fetchTeams: vi.fn().mockResolvedValue([]), fetchRoster: vi.fn() }
 }));
 
-// Several cases below deliberately trigger a sync failure, which the real
-// reportError would forward to Discord if ALERT_WEBHOOK_URL happens to be set
-// in the environment running these tests (it is, in local dev). Mocked out
-// entirely: this file is testing the sync layer's own bookkeeping, not
-// alerting, and a test suite must never be able to reach a real webhook.
-const reportError = vi.hoisted(() => vi.fn());
-vi.mock('../alerts', () => ({ reportError }));
+// Mocked so the cases below can check what the sync layer reports, and under
+// which scope, without going through alerting's cooldowns and budgets. (No
+// test can reach a real webhook either way: src/test-setup.ts replaces the
+// environment for every file.)
+const reportError = vi.hoisted(() => vi.fn<(report: ErrorReport) => string>());
+vi.mock('#lib/server/alerts.ts', () => ({ reportError }));
 
 // What a sync asks to have taken out of the edge cache. The purge itself is
 // tested in edge-purge.test.ts; here it is only what gets asked for, and when.
-const queuePurge = vi.hoisted(() => vi.fn());
-vi.mock('../edge-purge', () => ({ queuePurge }));
+const queuePurge = vi.hoisted(() => vi.fn<(tags: Iterable<string>) => void>());
+vi.mock('#lib/server/edge-purge.ts', () => ({ queuePurge }));
 
 const {
 	ensureTeam,
@@ -47,14 +52,16 @@ const {
 	isRosterStale,
 	loadRoster,
 	once,
+	resetLeaguePauses,
 	ROSTER_TTL,
+	ROSTER_TTL_SPREAD,
+	rosterTtl,
 	syncRoster,
 	syncRostersOnce,
 	syncStale,
 	syncTeamList,
-	teamListKey,
 	withTimeout
-} = await import('./index');
+} = await import('./index.ts');
 
 function fakeAdapter(id: LeagueId, overrides: Partial<LeagueAdapter> = {}): LeagueAdapter {
 	return {
@@ -74,24 +81,8 @@ function leagueTeam(code: string, overrides: Partial<LeagueTeam> = {}): LeagueTe
 	};
 }
 
-function seedTeam(league: string, code: string, rosterSyncedAt: number | null = null): string {
-	const id = teamDbId(league as LeagueId, code);
-	getDb()
-		.insert(teams)
-		.values({
-			id,
-			league,
-			name: `${code} Team`,
-			abbreviation: code,
-			logoUrl: `https://example.com/${code}.svg`,
-			rosterSyncedAt
-		})
-		.run();
-	return id;
-}
-
 function seedSyncState(
-	key: string,
+	key: SyncKey,
 	state: { syncedAt: number; failedAt?: number; failureCount?: number }
 ) {
 	getDb()
@@ -105,29 +96,9 @@ function seedSyncState(
 		.run();
 }
 
-function seedPlayer(
-	teamId: string,
-	league: string,
-	id: number,
-	overrides: Partial<LeaguePlayer> = {}
-) {
-	getDb()
-		.insert(players)
-		.values({
-			league,
-			id,
-			teamId,
-			firstName: overrides.firstName ?? 'First',
-			lastName: overrides.lastName ?? 'Last',
-			sweaterNumber: overrides.sweaterNumber ?? null,
-			positionCode: overrides.positionCode ?? 'C',
-			headshotUrl: overrides.headshotUrl ?? ''
-		})
-		.run();
-}
-
 beforeEach(() => {
 	initDb(new Database(':memory:'));
+	resetLeaguePauses();
 	reportError.mockClear();
 	queuePurge.mockClear();
 	nhlFetchTeams.mockReset().mockResolvedValue([]);
@@ -135,6 +106,56 @@ beforeEach(() => {
 });
 
 describe('syncTeamList', () => {
+	describe('with a built-in list to fall back on', () => {
+		const builtIn = [leagueTeam('TOR'), leagueTeam('BOS')];
+
+		it('uses it on a cold database when the live list fails', async () => {
+			await syncTeamList(
+				fakeAdapter('nhl', {
+					fetchTeams: vi.fn().mockRejectedValue(new Error('standings returned 503')),
+					fallbackTeams: () => builtIn
+				})
+			);
+
+			const stored = getDb().select().from(teams).all();
+			expect(stored.map((t) => t.abbreviation).sort()).toEqual(['BOS', 'TOR']);
+			expect(reportError.mock.calls[0]?.[0].message).toBe(
+				'nhl team list unavailable; using the built-in list'
+			);
+		});
+
+		it('keeps the stored teams, French names and all, when the live list fails', async () => {
+			getDb()
+				.insert(teams)
+				.values({
+					id: 'nhl:MTL',
+					league: 'nhl',
+					name: 'Montréal Canadiens',
+					nameFr: 'Canadiens de Montréal',
+					abbreviation: 'MTL',
+					logoUrl: 'https://example.com/MTL.svg'
+				})
+				.run();
+
+			await syncTeamList(
+				fakeAdapter('nhl', {
+					fetchTeams: vi.fn().mockRejectedValue(new Error('standings returned no teams')),
+					fallbackTeams: () => builtIn
+				})
+			);
+
+			const stored = getDb().select().from(teams).all();
+			expect(stored).toHaveLength(1);
+			expect(stored[0]?.nameFr).toBe('Canadiens de Montréal');
+			expect(queuePurge).not.toHaveBeenCalled();
+			const state = getDb().select().from(syncState).where(eq(syncState.key, 'teams:nhl')).get();
+			expect(state?.failureCount).toBe(1);
+			expect(reportError.mock.calls[0]?.[0].message).toBe(
+				'Failed to fetch nhl team list; keeping existing teams'
+			);
+		});
+	});
+
 	it('does not wipe a league’s teams when it returns none (empty-response guard)', async () => {
 		seedTeam('nhl', 'TOR');
 		seedTeam('nhl', 'BOS');
@@ -267,7 +288,7 @@ describe('syncTeamList', () => {
 				fetchTeams: vi.fn().mockResolvedValue(codes.map((code) => leagueTeam(code)))
 			});
 
-		const codesOf = (league: string) =>
+		const codesOf = (league: LeagueId) =>
 			getDb()
 				.select()
 				.from(teams)
@@ -276,7 +297,7 @@ describe('syncTeamList', () => {
 				.map((t) => t.abbreviation)
 				.sort();
 
-		const playerIdsOf = (league: string) =>
+		const playerIdsOf = (league: LeagueId) =>
 			getDb()
 				.select()
 				.from(players)
@@ -368,7 +389,11 @@ describe('syncTeamList', () => {
 			await syncTeamList(listing(['VAN']));
 
 			expect(reportError).toHaveBeenCalledTimes(2);
-			const [first, second] = reportError.mock.calls.map(([report]) => report);
+			// Two calls, checked above.
+			const [first, second] = reportError.mock.calls.map(([report]) => report) as [
+				ErrorReport,
+				ErrorReport
+			];
 			expect(first.source).toBe('sync');
 			expect(first.route).toBe('sync:teams:pwhl');
 			expect(first.message).toBe(
@@ -440,9 +465,10 @@ describe('syncRoster', () => {
 		const state = getDb()
 			.select()
 			.from(syncState)
-			.where(eq(syncState.key, `roster:${torId}`))
+			.where(eq(syncState.key, rosterKey('nhl', 'TOR')))
 			.get();
-		expect(state?.failureCount).toBe(1);
+		// An unfilled roster won't fill in within minutes: straight to the long wait.
+		expect(state?.failureCount).toBe(PERMANENT_FAILURE_COUNT);
 	});
 
 	it('does not delete a player already recorded as traded to another team', async () => {
@@ -500,7 +526,7 @@ describe('syncRoster', () => {
 		expect(pwhlPlayer?.teamId).toBe(pwhlTorId);
 	});
 
-	it('retries once on a transient failure, capping the wait at the retry ceiling', async () => {
+	it('waits out a short Retry-After and tries once more', async () => {
 		vi.useFakeTimers();
 		try {
 			seedTeam('nhl', 'TOR');
@@ -509,20 +535,41 @@ describe('syncRoster', () => {
 				.mockResolvedValueOnce({
 					ok: false,
 					reason: 'transient',
-					retryAfter: 999_999
+					retryAfter: 5000
 				} satisfies RosterResult)
 				.mockResolvedValueOnce({ ok: true, players: [] } satisfies RosterResult);
 
 			const promise = syncRoster(fakeAdapter('nhl', { fetchRoster }), leagueTeam('TOR'));
-			// The upstream asked for a 999s backoff; the sync layer must cap that,
-			// not wait it out. 16s clears the 15s ceiling with room to spare.
-			await vi.advanceTimersByTimeAsync(16_000);
+			await vi.advanceTimersByTimeAsync(4999);
+			expect(fetchRoster).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1);
 			await promise;
 
 			expect(fetchRoster).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('does not retry into a Retry-After longer than the ceiling, and pauses the league', async () => {
+		const torId = seedTeam('nhl', 'TOR', Date.now() - ROSTER_TTL - ROSTER_TTL_SPREAD - 1);
+		const bosId = seedTeam('nhl', 'BOS', Date.now() - ROSTER_TTL - ROSTER_TTL_SPREAD - 1);
+		seedPlayer(torId, 'nhl', 1);
+		seedPlayer(bosId, 'nhl', 2);
+		nhlFetchRoster.mockResolvedValue({
+			ok: false,
+			reason: 'transient',
+			retryAfter: 120_000
+		} satisfies RosterResult);
+
+		await loadRoster('nhl', 'TOR');
+		expect(nhlFetchRoster).toHaveBeenCalledTimes(1);
+
+		// Another team in the same league: the league asked to be left alone, so a
+		// visit serves what is stored rather than asking again.
+		const roster = await loadRoster('nhl', 'BOS');
+		expect(roster.map((p) => p.id)).toEqual([2]);
+		expect(nhlFetchRoster).toHaveBeenCalledTimes(1);
 	});
 
 	it('does not retry a not-found roster', async () => {
@@ -551,9 +598,34 @@ describe('syncRoster', () => {
 		const state = getDb()
 			.select()
 			.from(syncState)
-			.where(eq(syncState.key, `roster:${torId}`))
+			.where(eq(syncState.key, rosterKey('nhl', 'TOR')))
 			.get();
-		expect(state?.failureCount).toBe(1);
+		// A league saying the team has no roster won't change its mind in minutes.
+		expect(state?.failureCount).toBe(PERMANENT_FAILURE_COUNT);
+	});
+
+	it('climbs from the short delays for a transient failure', async () => {
+		vi.useFakeTimers();
+		try {
+			seedTeam('nhl', 'TOR');
+			const promise = syncRoster(
+				fakeAdapter('nhl', {
+					fetchRoster: vi.fn().mockResolvedValue({ ok: false, reason: 'transient' })
+				}),
+				leagueTeam('TOR')
+			);
+			await vi.advanceTimersByTimeAsync(2000);
+			await promise;
+
+			const state = getDb()
+				.select()
+				.from(syncState)
+				.where(eq(syncState.key, rosterKey('nhl', 'TOR')))
+				.get();
+			expect(state?.failureCount).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -603,6 +675,29 @@ describe('edge cache purges', () => {
 		);
 
 		expect(queuePurge).not.toHaveBeenCalled();
+	});
+
+	it('writes only the sync time when the roster is what is already stored', async () => {
+		const tor = seedTeam('nhl', 'TOR', 1);
+		seedPlayer(tor, 'nhl', 1, { sweaterNumber: 16 });
+		seedPlayer(tor, 'nhl', 2, { sweaterNumber: 34, positionCode: 'D' });
+		const client = getDb().$client;
+		const changes = () => (client.prepare('select total_changes() as n').get() as { n: number }).n;
+		const before = changes();
+
+		await syncRoster(
+			rosterAdapter([
+				player(1, { sweaterNumber: 16 }),
+				player(2, { sweaterNumber: 34, positionCode: 'D' })
+			]),
+			leagueTeam('TOR')
+		);
+
+		// One row: the team's sync time. No player is rewritten or deleted.
+		expect(changes() - before).toBe(1);
+		expect(
+			getDb().select().from(teams).where(eq(teams.id, tor)).get()?.rosterSyncedAt
+		).toBeGreaterThan(1);
 	});
 
 	it.each<[string, Partial<LeaguePlayer>]>([
@@ -737,7 +832,11 @@ describe('sync failure alerts', () => {
 		await syncRoster(failing('NHL roster BOS schema mismatch — goalies: bad'), leagueTeam('BOS'));
 
 		expect(reportError).toHaveBeenCalledTimes(2);
-		const [tor, bos] = reportError.mock.calls.map(([report]) => report);
+		// Two calls, checked above.
+		const [tor, bos] = reportError.mock.calls.map(([report]) => report) as [
+			ErrorReport,
+			ErrorReport
+		];
 		expect(tor.stack).toContain('nhl:TOR');
 		expect(tor.stack).toContain('NHL roster TOR schema mismatch — forwards: bad');
 		expect(bos.stack).toContain('nhl:BOS');
@@ -795,7 +894,7 @@ describe('a write that throws', () => {
 		const state = getDb()
 			.select()
 			.from(syncState)
-			.where(eq(syncState.key, `roster:${torId}`))
+			.where(eq(syncState.key, rosterKey('nhl', 'TOR')))
 			.get();
 		expect(state?.failureCount).toBe(1);
 		expect(state?.failedAt).not.toBeNull();
@@ -882,16 +981,49 @@ describe('isRosterStale', () => {
 		const now = Date.now();
 		const fresh = seedTeam('nhl', 'TOR', now - 60_000);
 		seedPlayer(fresh, 'nhl', 1);
-		const old = seedTeam('nhl', 'BOS', now - ROSTER_TTL - 60_000);
+		const old = seedTeam('nhl', 'BOS', now - ROSTER_TTL - ROSTER_TTL_SPREAD - 60_000);
 		seedPlayer(old, 'nhl', 2);
 		const never = seedTeam('nhl', 'MTL');
 		seedPlayer(never, 'nhl', 3);
 		const emptied = seedTeam('nhl', 'OTT', now - 60_000);
 
 		expect(isRosterStale({ id: fresh, rosterSyncedAt: now - 60_000 })).toBe(false);
-		expect(isRosterStale({ id: old, rosterSyncedAt: now - ROSTER_TTL - 60_000 })).toBe(true);
+		expect(
+			isRosterStale({ id: old, rosterSyncedAt: now - ROSTER_TTL - ROSTER_TTL_SPREAD - 60_000 })
+		).toBe(true);
 		expect(isRosterStale({ id: never, rosterSyncedAt: null })).toBe(true);
 		expect(isRosterStale({ id: emptied, rosterSyncedAt: now - 60_000 })).toBe(true);
+	});
+});
+
+describe('rosterTtl', () => {
+	const syncs = Array.from({ length: 500 }, (_, i) => 1_800_000_000_000 + i * 1000);
+
+	it('stays within the spread either side of the TTL', () => {
+		for (const at of syncs) {
+			const ttl = rosterTtl('nhl:TOR', at);
+			expect(ttl).toBeGreaterThanOrEqual(ROSTER_TTL - ROSTER_TTL_SPREAD);
+			expect(ttl).toBeLessThanOrEqual(ROSTER_TTL + ROSTER_TTL_SPREAD);
+		}
+	});
+
+	it('gives the same answer for the same sync, whoever asks', () => {
+		expect(rosterTtl('nhl:TOR', syncs[0]!)).toBe(rosterTtl('nhl:TOR', syncs[0]!));
+	});
+
+	it('sends teams that synced together to different sweeps', () => {
+		// Every team synced in the same second: about half should fall due before
+		// the twelve-hour mark and half after.
+		const ids = Array.from({ length: 100 }, (_, i) => `nhl:T${i}`);
+		const early = ids.filter((id) => rosterTtl(id, syncs[0]!) < ROSTER_TTL).length;
+		expect(early).toBeGreaterThan(25);
+		expect(early).toBeLessThan(75);
+	});
+
+	it('draws a new time at each sync, so one team is not always early', () => {
+		const early = syncs.filter((at) => rosterTtl('nhl:TOR', at) < ROSTER_TTL).length;
+		expect(early).toBeGreaterThan(syncs.length / 4);
+		expect(early).toBeLessThan((syncs.length * 3) / 4);
 	});
 });
 
@@ -932,8 +1064,8 @@ describe('once', () => {
 				resolveJob = resolve;
 			});
 
-		const first = once('coalesce-key', job);
-		const second = once('coalesce-key', job);
+		const first = once('teams:nhl', 'sync:teams:nhl', job);
+		const second = once('teams:nhl', 'sync:teams:nhl', job);
 		resolveJob();
 		await Promise.all([first, second]);
 
@@ -942,10 +1074,10 @@ describe('once', () => {
 
 	it('releases the key afterwards, so the next call runs again', async () => {
 		let calls = 0;
-		await once('release-key', async () => {
+		await once('teams:nhl', 'sync:teams:nhl', async () => {
 			calls++;
 		});
-		await once('release-key', async () => {
+		await once('teams:nhl', 'sync:teams:nhl', async () => {
 			calls++;
 		});
 
@@ -953,10 +1085,10 @@ describe('once', () => {
 	});
 
 	it('does not let a rejected job poison later calls for the same key', async () => {
-		await once('poison-key', () => Promise.reject(new Error('boom')));
+		await once('teams:nhl', 'sync:teams:nhl', () => Promise.reject(new Error('boom')));
 
 		let ran = false;
-		await once('poison-key', async () => {
+		await once('teams:nhl', 'sync:teams:nhl', async () => {
 			ran = true;
 		});
 
@@ -988,15 +1120,15 @@ describe('syncStale', () => {
 	it('refreshes only the rosters past their ttl, leaving fresh and backing-off teams alone', async () => {
 		const now = Date.now();
 		// Every league's team list is fresh, so the sweep goes straight to rosters.
-		for (const league of ['nhl', 'pwhl', 'whl', 'ohl', 'qmjhl']) {
-			seedSyncState(`teams:${league}`, { syncedAt: now });
+		for (const league of LEAGUE_IDS) {
+			seedSyncState(teamListKey(league), { syncedAt: now });
 		}
 		const stale = seedTeam('nhl', 'TOR', now - 13 * HOUR);
 		seedPlayer(stale, 'nhl', 1);
 		const fresh = seedTeam('nhl', 'BOS', now - 1 * HOUR);
 		seedPlayer(fresh, 'nhl', 2);
-		const failing = seedTeam('nhl', 'MTL', now - 13 * HOUR);
-		seedSyncState(`roster:${failing}`, { syncedAt: 0, failedAt: now, failureCount: 1 });
+		seedTeam('nhl', 'MTL', now - 13 * HOUR);
+		seedSyncState(rosterKey('nhl', 'MTL'), { syncedAt: 0, failedAt: now, failureCount: 1 });
 		nhlFetchRoster.mockResolvedValue(rosterOf(1));
 
 		await syncStale();
@@ -1008,10 +1140,125 @@ describe('syncStale', () => {
 		expect(row?.rosterSyncedAt).toBeGreaterThanOrEqual(now);
 	});
 
+	it('stops when a resync starts part-way through, leaving the rest to it', async () => {
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			for (const league of LEAGUE_IDS) {
+				seedSyncState(teamListKey(league), { syncedAt: now });
+			}
+			for (const code of ['ANA', 'BOS', 'CAR']) {
+				seedTeam('nhl', code, now - 13 * HOUR);
+			}
+			// The resync is held at its first step, the team list, so every roster
+			// request made until it is released is the sweep's.
+			let release: (teams: LeagueTeam[]) => void = () => {};
+			nhlFetchTeams.mockReturnValue(new Promise<LeagueTeam[]>((resolve) => (release = resolve)));
+			let resync: ReturnType<typeof syncRostersOnce> | undefined;
+			nhlFetchRoster.mockImplementation(async () => {
+				resync ??= syncRostersOnce();
+				return rosterOf(1);
+			});
+
+			const sweep = syncStale();
+			await vi.advanceTimersByTimeAsync(10_000);
+			await sweep;
+
+			expect(nhlFetchRoster.mock.calls.map(([team]) => (team as LeagueTeam).code)).toEqual(['ANA']);
+			release([]);
+			await vi.advanceTimersByTimeAsync(10_000);
+			await resync?.done;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('leaves a league after three rosters fail in a row', async () => {
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			for (const league of LEAGUE_IDS) {
+				seedSyncState(teamListKey(league), { syncedAt: now });
+			}
+			for (const code of ['ANA', 'BOS', 'CAR', 'DAL', 'EDM', 'FLA']) {
+				seedTeam('nhl', code, now - 13 * HOUR);
+			}
+			// Not retried, so each failing team costs exactly one call.
+			nhlFetchRoster.mockResolvedValue({ ok: false, reason: 'invalid' } satisfies RosterResult);
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+			const sweep = syncStale();
+			await vi.advanceTimersByTimeAsync(10_000);
+			await sweep;
+
+			expect(nhlFetchRoster.mock.calls.map(([team]) => (team as LeagueTeam).code)).toEqual([
+				'ANA',
+				'BOS',
+				'CAR'
+			]);
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('starts the count again after a roster that syncs', async () => {
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			for (const league of LEAGUE_IDS) {
+				seedSyncState(teamListKey(league), { syncedAt: now });
+			}
+			for (const code of ['ANA', 'BOS', 'CAR', 'DAL', 'EDM']) {
+				seedTeam('nhl', code, now - 13 * HOUR);
+			}
+			const invalid = { ok: false, reason: 'invalid' } satisfies RosterResult;
+			nhlFetchRoster
+				.mockResolvedValueOnce(invalid)
+				.mockResolvedValueOnce(invalid)
+				.mockResolvedValueOnce(rosterOf(1))
+				.mockResolvedValue(invalid);
+
+			const sweep = syncStale();
+			await vi.advanceTimersByTimeAsync(10_000);
+			await sweep;
+
+			expect(nhlFetchRoster).toHaveBeenCalledTimes(5);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('leaves a rate-limited league for the rest of the sweep', async () => {
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			for (const league of LEAGUE_IDS) {
+				seedSyncState(teamListKey(league), { syncedAt: now });
+			}
+			for (const code of ['ANA', 'BOS', 'CAR']) seedTeam('nhl', code, now - 13 * HOUR);
+			nhlFetchRoster.mockResolvedValue({
+				ok: false,
+				reason: 'transient',
+				retryAfter: 60_000
+			} satisfies RosterResult);
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+			const sweep = syncStale();
+			await vi.advanceTimersByTimeAsync(10_000);
+			await sweep;
+
+			expect(nhlFetchRoster).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+		}
+	});
+
 	it('refreshes a stale team list before walking its rosters', async () => {
 		const now = Date.now();
-		for (const league of ['pwhl', 'whl', 'ohl', 'qmjhl']) {
-			seedSyncState(`teams:${league}`, { syncedAt: now });
+		for (const league of OTHER_LEAGUES) {
+			seedSyncState(teamListKey(league), { syncedAt: now });
 		}
 		seedSyncState('teams:nhl', { syncedAt: now - 25 * HOUR });
 		nhlFetchTeams.mockResolvedValueOnce([leagueTeam('TOR')]);
@@ -1026,8 +1273,8 @@ describe('syncStale', () => {
 
 	it('treats a team with no stored players as stale, however fresh its timestamp', async () => {
 		const now = Date.now();
-		for (const league of ['nhl', 'pwhl', 'whl', 'ohl', 'qmjhl']) {
-			seedSyncState(`teams:${league}`, { syncedAt: now });
+		for (const league of LEAGUE_IDS) {
+			seedSyncState(teamListKey(league), { syncedAt: now });
 		}
 		// Synced a minute ago, but emptied — say by a feed that opened the season
 		// with nobody on it, before the empty-roster guard existed.
@@ -1090,11 +1337,11 @@ describe('backoff integration', () => {
 
 describe('ensureTeams', () => {
 	const HOUR = 60 * 60 * 1000;
-	const OTHERS = ['pwhl', 'whl', 'ohl', 'qmjhl'];
+	const OTHERS = OTHER_LEAGUES;
 
 	it('leaves a league alone while its team list is inside the ttl', async () => {
 		const now = Date.now();
-		for (const league of OTHERS) seedSyncState(`teams:${league}`, { syncedAt: now });
+		for (const league of OTHERS) seedSyncState(teamListKey(league), { syncedAt: now });
 		seedSyncState('teams:nhl', { syncedAt: now - 23 * HOUR });
 		seedTeam('nhl', 'TOR');
 
@@ -1105,7 +1352,7 @@ describe('ensureTeams', () => {
 
 	it('refreshes a league whose team list is past the ttl', async () => {
 		const now = Date.now();
-		for (const league of OTHERS) seedSyncState(`teams:${league}`, { syncedAt: now });
+		for (const league of OTHERS) seedSyncState(teamListKey(league), { syncedAt: now });
 		seedSyncState('teams:nhl', { syncedAt: now - 25 * HOUR });
 		seedTeam('nhl', 'TOR');
 		nhlFetchTeams.mockResolvedValue([leagueTeam('TOR'), leagueTeam('BOS')]);
@@ -1113,7 +1360,7 @@ describe('ensureTeams', () => {
 		await ensureTeams();
 		// The league already has teams to show, so ensureTeams doesn't wait for the
 		// refresh. Joining the in-flight job is how the test does.
-		await once('teams:nhl', async () => {});
+		await once('teams:nhl', 'sync:teams:nhl', async () => {});
 
 		expect(nhlFetchTeams).toHaveBeenCalledTimes(1);
 		const rows = getDb().select().from(teams).where(eq(teams.league, 'nhl')).all();

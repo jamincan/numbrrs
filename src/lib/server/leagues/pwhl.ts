@@ -1,4 +1,4 @@
-import { createHockeyTechAdapter } from './hockeytech';
+import { createHockeyTechAdapter } from './hockeytech.ts';
 
 // The key is the publicly documented one used by the league's own site; see
 // https://github.com/IsabelleLefebvre97/PWHL-Data-Reference

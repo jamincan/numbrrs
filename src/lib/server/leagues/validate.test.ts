@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { FeedSchemaError, parseFeed } from './validate';
-import { parseRosterEntries, rosterSchema } from './hockeytech';
+import { FeedHttpError } from './http.ts';
+import { FeedSchemaError, parseFeed, rosterFailure } from './validate.ts';
+import { parseRosterEntries, rosterSchema } from './hockeytech.ts';
 
 describe('parseFeed', () => {
 	const schema = z.object({
@@ -85,5 +86,45 @@ describe('the HockeyTech roster schema is lenient by design', () => {
 		expect(() => parseFeed(rosterSchema, { Roster: 'nope' }, 'PWHL roster')).toThrow(
 			FeedSchemaError
 		);
+	});
+});
+
+describe('rosterFailure', () => {
+	it('makes a 429 a blip with the wait it asked for', () => {
+		expect(rosterFailure(new FeedHttpError('OHL feed roster', 429, 7000))).toEqual({
+			ok: false,
+			reason: 'transient',
+			retryAfter: 7000,
+			detail: 'OHL feed roster returned 429 (retry after 7s)'
+		});
+	});
+
+	it('makes a 404 a roster that is not there', () => {
+		expect(rosterFailure(new FeedHttpError('NHL roster/XYZ', 404))).toMatchObject({
+			reason: 'not-found',
+			detail: 'NHL roster/XYZ returned 404'
+		});
+	});
+
+	it('makes any other status, or no answer at all, a blip', () => {
+		expect(rosterFailure(new FeedHttpError('feed', 503))).toEqual({
+			ok: false,
+			reason: 'transient',
+			detail: 'feed returned 503'
+		});
+		expect(rosterFailure(new TypeError('fetch failed'))).toEqual({
+			ok: false,
+			reason: 'transient',
+			detail: 'fetch failed'
+		});
+		expect(rosterFailure('thrown string')).toMatchObject({ reason: 'transient' });
+	});
+
+	it('makes a feed in a shape the app does not know a change, never a blip', () => {
+		expect(rosterFailure(new FeedSchemaError('NHL roster TOR', 'forwards: bad'))).toEqual({
+			ok: false,
+			reason: 'invalid',
+			detail: 'NHL roster TOR schema mismatch — forwards: bad'
+		});
 	});
 });

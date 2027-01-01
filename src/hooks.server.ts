@@ -1,14 +1,15 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 import { building, dev } from '$app/env';
-import { ADMIN_DIRECT, ADMIN_TOKEN } from '$app/env/private';
+import { ADMIN_DIRECT, ADMIN_TOKEN, EDGE_TOKEN } from '$app/env/private';
 import { LOCALE_COOKIE, isLocale, localeFromPath } from '#lib/i18n/index.ts';
-import { weakTokenWarning } from '#lib/server/admin.ts';
+import { weakTokenWarning } from '#lib/server/tokens.ts';
 import { recordEvent } from '#lib/server/analytics.ts';
 import { reportError } from '#lib/server/alerts.ts';
 import { clientIp } from '#lib/server/client-ip.ts';
 import { ACCESS_COOKIE, ACCESS_HEADER, verifyAccessToken } from '#lib/server/cloudflare-access.ts';
 import { bootstrap, closeDb } from '#lib/server/db/index.ts';
 import { purgeAfterDeploy } from '#lib/server/edge-purge.ts';
+import { EDGE_VARIANT_HEADER, edgeVariant } from '#lib/edge-cache.ts';
 import { startSweeps } from '#lib/server/leagues/index.ts';
 import { installProcessGuards } from '#lib/server/process-guards.ts';
 import { createRateLimiter } from '#lib/server/rate-limit.ts';
@@ -29,6 +30,7 @@ import {
 	retryAfterSeconds
 } from '#lib/server/request-policy.ts';
 import { FLY_HOSTNAME } from '#lib/site.ts';
+import { stackOf } from '#lib/errors.ts';
 
 // Boot. Runs once, when the server module graph loads. Guarded by `building` so
 // it doesn't fire during `vite build`, which imports this module to prerender
@@ -73,8 +75,12 @@ if (!building) {
 				route: 'boot:admin-direct'
 			});
 		}
-		const weakToken = weakTokenWarning(ADMIN_TOKEN);
-		if (weakToken) console.warn(weakToken);
+		for (const weakToken of [
+			weakTokenWarning(ADMIN_TOKEN),
+			weakTokenWarning(EDGE_TOKEN, 'EDGE_TOKEN')
+		]) {
+			if (weakToken) console.warn(weakToken);
+		}
 	}
 }
 
@@ -84,7 +90,37 @@ if (!building) {
  * is worth keeping across one. On two machines each would count for itself, and
  * the limit would be twice as loose as it reads.
  */
-const pageLimiter = createRateLimiter(PAGE_RATE_LIMIT);
+// More keys than the default: at a busy moment more than a thousand addresses
+// can be active in a minute, and an address evicted from a full limiter starts
+// again from nothing.
+const pageLimiter = createRateLimiter({ ...PAGE_RATE_LIMIT, maxKeys: 5000 });
+
+/**
+ * The same for `/admin` refusals, which the request limit never sees (`/admin`
+ * has its own login limit, behind the Access check): a flood sent straight to
+ * Fly would otherwise write a line a request. The line that does get through
+ * says how many were held back since the last, so a minute's line still gives
+ * the size of it. The counts are only for addresses whose lines were held, and
+ * are dropped wholesale if a flood from many addresses fills the map.
+ */
+const adminRefusalLog = createRateLimiter({
+	limit: 1,
+	windowMs: PAGE_RATE_LIMIT.windowMs,
+	maxKeys: 5000
+});
+const adminRefusalsHeld = new Map<string, number>();
+const MAX_HELD_COUNTS = 5000;
+
+function logAdminRefusal(ip: string, line: string): void {
+	if (adminRefusalLog.allow(ip, Date.now())) {
+		const held = adminRefusalsHeld.get(ip) ?? 0;
+		adminRefusalsHeld.delete(ip);
+		console.warn(held > 0 ? `${line} (and ${held} more since the last line)` : line);
+		return;
+	}
+	if (adminRefusalsHeld.size >= MAX_HELD_COUNTS) adminRefusalsHeld.clear();
+	adminRefusalsHeld.set(ip, (adminRefusalsHeld.get(ip) ?? 0) + 1);
+}
 
 /**
  * Lets one refusal per address per window into the logs. An address over the
@@ -144,8 +180,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 		const token = request.headers.get(ACCESS_HEADER) ?? event.cookies.get(ACCESS_COOKIE);
 		const access = await verifyAccessToken(token);
 		if (!access.ok) {
-			console.warn(
-				`[admin] refused ${request.method} ${url.pathname.slice(0, 200)} from ${clientIp(event)}: ${access.reason}`
+			const ip = clientIp(event);
+			logAdminRefusal(
+				ip,
+				`[admin] refused ${request.method} ${url.pathname.slice(0, 200)} from ${ip}: ${access.reason}`
 			);
 			return respond(403, { 'cache-control': NO_STORE }, 'Forbidden');
 		}
@@ -212,6 +250,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 		response.headers.append('vary', NEGOTIATED_VARY);
 	}
 
+	// What this page was rendered as, read from the request the way the render
+	// read it. The edge stores a page only when this matches the slot it chose
+	// for the request, so a cookie the two sides read differently can't put one
+	// visitor's page in front of others. See #lib/edge-cache.ts.
+	if (isLocalizedRoute(routeId)) {
+		response.headers.set(EDGE_VARIANT_HEADER, edgeVariant(locale, event.locals.league));
+	}
+
 	const cacheControl = cacheControlFor({
 		routeId,
 		pathname: url.pathname,
@@ -268,7 +314,7 @@ export const handleError: HandleServerError = (caught) => {
 	const id = reportError({
 		source: 'server',
 		message,
-		stack: thrown instanceof Error ? thrown.stack : null,
+		stack: stackOf(thrown),
 		route: event.route.id ?? event.url.pathname,
 		error: thrown
 	});

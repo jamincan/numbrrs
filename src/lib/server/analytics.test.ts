@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { closeDb, initDb, getDb } from './db';
-import { errors, events } from './db/schema';
+import { closeDb, initDb, getDb } from './db/index.ts';
+import { errors, events } from './db/schema.ts';
 import {
 	deleteOldestEvents,
 	pruneErrors,
@@ -10,7 +10,7 @@ import {
 	recordEdgeViews,
 	type EventPage,
 	type EventVisitor
-} from './analytics';
+} from './analytics.ts';
 
 const NOW = 1_800_000_000_000;
 

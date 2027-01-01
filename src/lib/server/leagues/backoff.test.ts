@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BACKOFF_MAX_MS, backoffDelay, inBackoff } from './backoff';
+import { BACKOFF_MAX_MS, PERMANENT_FAILURE_COUNT, backoffDelay, inBackoff } from './backoff.ts';
 
 const MINUTE = 60_000;
 const NOW = 1_800_000_000_000;
@@ -13,11 +13,25 @@ describe('backoffDelay', () => {
 		expect(backoffDelay(5)).toBe(16 * MINUTE);
 	});
 
-	it('caps at thirty minutes rather than growing forever', () => {
-		expect(backoffDelay(6)).toBe(BACKOFF_MAX_MS);
+	it('caps at six hours rather than growing forever', () => {
+		expect(BACKOFF_MAX_MS).toBe(360 * MINUTE);
+		expect(backoffDelay(9)).toBe(256 * MINUTE);
+		expect(backoffDelay(10)).toBe(BACKOFF_MAX_MS);
 		expect(backoffDelay(20)).toBe(BACKOFF_MAX_MS);
 		// 2 ** 2000 is Infinity; the cap has to survive that rather than produce NaN.
 		expect(backoffDelay(2000)).toBe(BACKOFF_MAX_MS);
+	});
+
+	it('keeps a failing key alone past the next hourly sweep once a streak is long', () => {
+		// Below the cap, a key that fails at every sweep is asked again at every
+		// sweep. From the seventh failure on, its window outlasts the hour.
+		expect(backoffDelay(6)).toBeLessThan(60 * MINUTE);
+		expect(backoffDelay(7)).toBeGreaterThan(60 * MINUTE);
+	});
+
+	it('starts a permanent failure at the cap, and no earlier', () => {
+		expect(backoffDelay(PERMANENT_FAILURE_COUNT)).toBe(BACKOFF_MAX_MS);
+		expect(backoffDelay(PERMANENT_FAILURE_COUNT - 1)).toBeLessThan(BACKOFF_MAX_MS);
 	});
 
 	it('is zero when nothing has failed', () => {
@@ -64,7 +78,7 @@ describe('inBackoff', () => {
 
 	it('stops holding off eventually, however long the streak', () => {
 		// The cap is what guarantees a permanently-failing league is still retried
-		// twice an hour rather than being abandoned.
+		// four times a day rather than being abandoned.
 		const state = { failedAt: NOW, failureCount: 500 };
 		expect(inBackoff(state, NOW + BACKOFF_MAX_MS - 1)).toBe(true);
 		expect(inBackoff(state, NOW + BACKOFF_MAX_MS)).toBe(false);

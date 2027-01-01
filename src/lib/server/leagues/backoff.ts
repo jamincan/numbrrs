@@ -11,14 +11,29 @@
  */
 
 /**
- * Doubling from one minute, capped at thirty: 1, 2, 4, 8, 16, 30, 30, …
+ * Doubling from one minute, capped at six hours: 1, 2, 4, … 128, 256, 360, 360…
  *
  * The first delay is deliberately short. Most failures are blips, and a minute
  * is long enough to stop hammering an upstream while short enough that someone
  * reloading just after an outage ends isn't told to come back much later.
+ *
+ * The cap has to sit well above the hourly sweep's interval. Below it, every
+ * failing key's window has always closed by the next sweep, and an outage is
+ * asked about every hour for as long as it lasts, once per team. At six hours
+ * a key that keeps failing is tried about seven times in its first six hours
+ * and four times a day after that.
  */
 const BACKOFF_BASE_MS = 60_000;
-export const BACKOFF_MAX_MS = 30 * 60_000;
+export const BACKOFF_MAX_MS = 6 * 60 * 60_000;
+
+/**
+ * The shortest streak whose delay is the cap. A failure that asking again
+ * won't fix (a team the league says has no roster, a feed whose shape has
+ * changed) starts its streak here rather than at one, so it is tried four
+ * times a day from the start instead of climbing through the short delays
+ * meant for blips.
+ */
+export const PERMANENT_FAILURE_COUNT = Math.ceil(Math.log2(BACKOFF_MAX_MS / BACKOFF_BASE_MS)) + 1;
 
 export interface FailureState {
 	/** When the most recent consecutive failure happened, or null if none has. */

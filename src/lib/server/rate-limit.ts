@@ -63,8 +63,13 @@ export function createRateLimiter({
 	/**
 	 * Drop keys whose attempts have all aged out. If that isn't enough — every
 	 * tracked key is currently active, which is what a distributed flood looks
-	 * like — evict the least recently seen until the map is back under the
-	 * ceiling, so memory is bounded by configuration rather than by traffic.
+	 * like — evict the least recently seen, so memory is bounded by
+	 * configuration rather than by traffic.
+	 *
+	 * Down to nine tenths of the ceiling, not to the ceiling itself. Eviction
+	 * sorts every key, and trimmed to exactly the ceiling the next new address
+	 * would go over it again and sort them all again: a sort on every request,
+	 * at the moment the machine is busiest.
 	 */
 	function prune(now: number): void {
 		for (const [key, times] of hitsByKey) {
@@ -72,8 +77,9 @@ export function createRateLimiter({
 		}
 		if (hitsByKey.size <= maxKeys) return;
 
+		const keep = Math.floor(maxKeys * 0.9);
 		const byAge = [...hitsByKey.entries()].sort((a, b) => last(a[1]) - last(b[1]));
-		for (const [key] of byAge.slice(0, hitsByKey.size - maxKeys)) {
+		for (const [key] of byAge.slice(0, hitsByKey.size - keep)) {
 			hitsByKey.delete(key);
 		}
 	}

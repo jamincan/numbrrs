@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { reportError } from '#lib/server/alerts.ts';
 import { clientIp } from '#lib/server/client-ip.ts';
 import { createRateLimiter } from '#lib/server/rate-limit.ts';
+import { readJsonBody } from '#lib/server/request-body.ts';
 import { MAX_ROUTE } from '#lib/server/telemetry.ts';
 import type { RequestHandler } from './$types';
 
@@ -44,24 +45,17 @@ const reportSchema = z.object({
 
 export const POST: RequestHandler = async (event) => {
 	const ip = clientIp(event);
-	if (!limiter.allow(ip, Date.now())) throw error(429, 'Too many reports');
+	if (!limiter.allow(ip, Date.now())) error(429, 'Too many reports');
 
-	const raw = await event.request.text();
-	if (raw.length > MAX_BODY) throw error(413, 'Report too large');
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		throw error(400, 'Malformed report');
-	}
+	const body = await readJsonBody(event.request, MAX_BODY);
+	if (!body.ok) error(body.status, body.status === 413 ? 'Report too large' : 'Malformed report');
 
 	// Everything this handler rejects has to be rejected on purpose. Valid JSON
 	// need not be an object — `null` parses — and reading a property off it would
 	// throw, which SvelteKit would hand to `handleError` as a fault of the
 	// server's own: an anonymous POST recorded and alerted on as trusted.
-	const report = reportSchema.safeParse(parsed);
-	if (!report.success) throw error(400, 'Report needs a message');
+	const report = reportSchema.safeParse(body.value);
+	if (!report.success) error(400, 'Report needs a message');
 
 	reportError({ source: 'client', ...report.data });
 

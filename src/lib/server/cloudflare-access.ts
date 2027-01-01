@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { messageOf } from '#lib/errors.ts';
 
 /**
  * Cloudflare Access guards numbrrs.app/admin, but Access only sees traffic that
@@ -56,6 +57,6 @@ export async function verifyAccessToken(
 	} catch (err) {
 		// The reason goes to the log, where "unexpected aud" versus "no token" is
 		// the difference between a misconfiguration and a stranger.
-		return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+		return { ok: false, reason: messageOf(err) };
 	}
 }

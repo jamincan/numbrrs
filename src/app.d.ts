@@ -1,4 +1,5 @@
 import type { Locale } from '#lib/i18n/index.ts';
+import type { LeagueId } from '#lib/leagues.ts';
 
 declare global {
 	namespace App {
@@ -19,6 +20,11 @@ declare global {
 			 * overriding the page caching policy in hooks.server.ts.
 			 */
 			uncacheable?: boolean;
+			/**
+			 * The league whose grid the home page rendered, set by its load. Named in
+			 * the response's edge variant (see #lib/edge-cache.ts); unset elsewhere.
+			 */
+			league?: LeagueId;
 		}
 	}
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
-import { ACCESS_AUD, ACCESS_TEAM_DOMAIN, verifyAccessToken } from './cloudflare-access';
+import { ACCESS_AUD, ACCESS_TEAM_DOMAIN, verifyAccessToken } from './cloudflare-access.ts';
 
 // A stand-in for the team's signing key, published the way Access publishes its
 // own, plus a second key nobody trusts.
@@ -41,7 +41,7 @@ describe('verifyAccessToken', () => {
 
 	it("refuses a token meant for another of the team's applications", async () => {
 		const result = await verifyAccessToken(await token({ aud: 'another-application' }), keys);
-		expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('aud') });
+		expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('aud') as string });
 	});
 
 	it('refuses a token issued by another team', async () => {
@@ -49,7 +49,7 @@ describe('verifyAccessToken', () => {
 			await token({ iss: 'https://someone-else.cloudflareaccess.com' }),
 			keys
 		);
-		expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('iss') });
+		expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('iss') as string });
 	});
 
 	it('refuses an expired token, allowing a little clock drift', async () => {
@@ -70,7 +70,7 @@ describe('verifyAccessToken', () => {
 			.sign(team.privateKey);
 		expect(await verifyAccessToken(immortal, keys)).toMatchObject({
 			ok: false,
-			reason: expect.stringContaining('exp')
+			reason: expect.stringContaining('exp') as string
 		});
 	});
 

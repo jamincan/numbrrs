@@ -1,4 +1,5 @@
 import { reportError } from '#lib/server/alerts.ts';
+import { messageOf, stackOf } from '#lib/errors.ts';
 
 /**
  * How long the alert gets to leave before the process is ended. The row is
@@ -53,11 +54,11 @@ export function installProcessGuards(target: GuardedProcess = process): void {
 		// row — but doesn't extend the deadline.
 		try {
 			const label = kind === 'uncaughtException' ? 'Uncaught exception' : 'Unhandled rejection';
-			const detail = reason instanceof Error ? reason.message : String(reason);
+			const detail = messageOf(reason);
 			reportError({
 				source: 'server',
 				message: `${label}: ${detail}`,
-				stack: reason instanceof Error ? reason.stack : null,
+				stack: stackOf(reason),
 				route: `process:${kind}`,
 				error: reason
 			});

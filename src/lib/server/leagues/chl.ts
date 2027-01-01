@@ -1,4 +1,4 @@
-import { createHockeyTechAdapter, type HockeyTechTeam } from './hockeytech';
+import { createHockeyTechAdapter, type HockeyTechTeam } from './hockeytech.ts';
 
 // The three CHL member leagues share one HockeyTech key, published by the
 // leagues' own sites. Note the QMJHL's client code is its French acronym.

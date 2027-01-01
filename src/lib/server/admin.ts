@@ -1,38 +1,12 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { ADMIN_TOKEN } from '$app/env/private';
 import type { Cookies } from '@sveltejs/kit';
+import { tokenMatches } from '#lib/server/tokens.ts';
 
 export const ADMIN_COOKIE = 'numbrrs_admin';
 
 /** A month. Long enough not to be a chore, short enough that a stolen cookie expires. */
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
-
-/**
- * Constant-time comparison, so response timing doesn't leak how much of a
- * guessed token matched. Lengths must match for timingSafeEqual; comparing
- * them first leaks only the token's length, which isn't a secret worth keeping.
- */
-export function tokenMatches(provided: string, expected: string): boolean {
-	const a = Buffer.from(provided);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/**
- * Shorter than this and the token is within reach of guessing. The documented
- * way to make one (`openssl rand -hex 32`) gives 64 characters.
- */
-export const MIN_TOKEN_LENGTH = 32;
-
-/**
- * What to say at boot about a token that is set but too short, or null if there
- * is nothing to say. A warning rather than a refusal: locking the owner out of
- * their own dashboard over a weak token would be a worse outage than the token.
- */
-export function weakTokenWarning(token: string | undefined): string | null {
-	if (!token || token.length >= MIN_TOKEN_LENGTH) return null;
-	return `[admin] ADMIN_TOKEN is ${token.length} characters; use at least ${MIN_TOKEN_LENGTH} (openssl rand -hex 32)`;
-}
 
 /**
  * The key sessions are signed with: derived from the token, never the token

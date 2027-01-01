@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import type { Player, Team } from '#lib/types.ts';
-import * as schema from './schema';
+import * as schema from './schema.ts';
 
 export type Db = ReturnType<typeof drizzle<typeof schema>>;
 type Client = InstanceType<typeof Database>;
@@ -38,6 +38,12 @@ const JOURNAL_SIZE_LIMIT = 16 * 1024 * 1024;
  * each event it records. It is also what better-sqlite3 gives a database that
  * is already in WAL mode when opened, so stating it changes nothing in
  * production; it stops a fresh file from starting out on FULL.
+ *
+ * `temp_store = FILE` is where a sort, grouping or temporary table without an
+ * index to lean on (the admin page's analytics) puts what outgrows the page
+ * cache: on disk, not in memory. Small ones stay in the cache either way, so
+ * this only decides where a large one goes, and on a 256MB machine memory is
+ * the worse place for it.
  */
 function configure(client: Client): void {
 	client.pragma('journal_mode = WAL');
@@ -45,6 +51,7 @@ function configure(client: Client): void {
 	client.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
 	client.pragma(`journal_size_limit = ${JOURNAL_SIZE_LIMIT}`);
 	client.pragma('foreign_keys = ON');
+	client.pragma('temp_store = FILE');
 }
 
 /**
@@ -59,7 +66,9 @@ function assertConfigured(client: Client): void {
 		synchronous: 1,
 		busy_timeout: BUSY_TIMEOUT_MS,
 		journal_size_limit: JOURNAL_SIZE_LIMIT,
-		foreign_keys: 1
+		foreign_keys: 1,
+		// FILE, as a number: 0 is the build's default, 1 file, 2 memory.
+		temp_store: 1
 	};
 	for (const [name, want] of Object.entries(expected)) {
 		const got = client.pragma(name, { simple: true });
