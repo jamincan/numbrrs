@@ -13,10 +13,12 @@
  *
  * - `/api/health` and `/api/status` on Fly's own hostname, so that they describe
  *   the machine rather than whatever Cloudflare would answer in its place.
- * - The home page and `/privacy` on the public hostname, the way a browser
- *   asks. The first goes through Cloudflare's proxy to the origin on every
- *   request; the second also goes through the cache Worker, which the home
- *   page is not routed to.
+ * - Two pages on the public hostname, the way a browser asks. The home page
+ *   with a query string (`SITE_PROBE_PATH`), which no cache Worker route can
+ *   match, so it goes through Cloudflare's proxy to the origin on every run and
+ *   tests that path: DNS, the certificate, the SSL mode, Fly. And `/privacy`,
+ *   which goes through the cache Worker and is usually answered from its
+ *   cache, which tests the Worker.
  *
  * It alerts on changes, not on states: one message when a check has failed two
  * runs in a row, reminders at a widening interval while it stays that way, and
@@ -29,12 +31,25 @@
  * around them (`createMonitor`).
  */
 
-const ORIGIN = 'https://numbrrs.fly.dev';
-const SITE = 'https://numbrrs.app';
+import { BACKTICK_LOOKALIKE, postToDiscord } from '#lib/discord.ts';
+import { messageOf } from '#lib/errors.ts';
+import { FLY_HOSTNAME, HEALTH_PATH, SITE_ORIGIN, STATUS_PATH } from '#lib/site.ts';
+import { STATUS_CHECKS, type Reported, type StatusReport } from '#lib/status-report.ts';
+
+const ORIGIN = `https://${FLY_HOSTNAME}`;
+const SITE = SITE_ORIGIN;
+
+/**
+ * The home page as the site probe asks for it. The bare `/` is routed to the
+ * cache Worker and is a cache hit for hours at a time, so it would never reach
+ * the origin, and each probe would spend a Worker request. A query string keeps
+ * it off every Worker route (see wrangler.toml), and the origin ignores this one.
+ */
+export const SITE_PROBE_PATH = '/?uptime=1';
 
 /**
  * Names itself, and contains both "uptime" and "monitor": the app's bot filter
- * (`BOT_PATTERN` in src/lib/server/telemetry.ts) matches either, which keeps
+ * (`BOT_PATTERN` in src/lib/bots.ts) matches either, which keeps
  * 288 home-page requests a day out of the visit counts.
  */
 export const USER_AGENT = 'numbrrs-uptime-monitor/1.0 (+https://numbrrs.app)';
@@ -86,6 +101,14 @@ const DISK_FREE_MIN_PERCENT = 15;
  */
 const ROSTER_GRACE_SECONDS = 3 * 60 * 60;
 
+/**
+ * How long the machine must have been up before a roster that has never synced
+ * is a finding. Every sweep tries such a team, the first one moments after
+ * boot, so by then each has had several tries. A restart starts the wait
+ * again, which delays the finding but cannot hide one that lasts.
+ */
+const NEVER_SYNCED_GRACE_SECONDS = ROSTER_GRACE_SECONDS;
+
 /** A failed post by the app stops being a finding once it is this old. */
 const ALERT_FAILURE_WINDOW_SECONDS = 24 * 60 * 60;
 
@@ -103,11 +126,8 @@ const MAX_CONTENT = 1900;
 
 const STATE_KEY = 'state';
 
-/** While this key exists the monitor does nothing. See the README for setting it. */
+/** While this key exists the monitor does nothing. See docs/operations.md for setting it. */
 const SILENCE_KEY = 'silence';
-
-/** The checks `/api/status` is expected to carry. One going missing is a finding. */
-const STATUS_CHECKS = ['database', 'write', 'disk', 'rosters', 'alerts'];
 
 /** What a check name may look like before it is repeated in a message. */
 const CHECK_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -131,11 +151,15 @@ export interface Verdict {
 
 /** What one request came to, reduced to the parts that are ever looked at. */
 export type Outcome =
-	| { kind: 'response'; status: number; contentType: string; body: string }
+	| {
+			kind: 'response';
+			status: number;
+			contentType: string;
+			body: string;
+			/** The Retry-After header, which only the app's own 429 carries here. */
+			retryAfter?: string | null;
+	  }
 	| { kind: 'error'; reason: string };
-
-/** The same lookalike src/lib/server/alerts.ts uses in place of a backtick. */
-const BACKTICK_LOOKALIKE = 'ˋ';
 
 /**
  * Text that came from somewhere else — an error message, a page title — as an
@@ -213,7 +237,7 @@ const FROM_STATUS = ['check:', 'disk-space', 'rosters-stale', 'alerts', 'restart
 
 /**
  * Read `/api/status` and apply the thresholds. The report is facts; what
- * counts as a problem is decided here (see src/routes/api/status/report.ts).
+ * counts as a problem is decided here (see src/lib/server/status.ts).
  *
  * Strict about shape. A field that has gone missing is a finding, not a pass:
  * otherwise renaming one at the origin would switch its check off without
@@ -225,26 +249,31 @@ export function evaluateStatus(outcome: Outcome): Verdict & { bootedAt: number |
 		return { findings: [{ id: 'status', detail: failure }], unknown: FROM_STATUS, bootedAt: null };
 	}
 
-	const body = parseJson(outcome.kind === 'response' ? outcome.body : '');
-	if (!isRecord(body) || !isRecord(body.checks)) {
+	const parsed = parseJson(outcome.kind === 'response' ? outcome.body : '');
+	if (!isRecord(parsed) || !isRecord(parsed.checks)) {
 		return {
 			findings: [{ id: 'status', detail: 'answered 200 with a report that could not be read' }],
 			unknown: FROM_STATUS,
 			bootedAt: null
 		};
 	}
-	const checks = body.checks;
+	// Named as the app names them, so the compiler checks every field read
+	// below; whether each is there, and of the right kind, is checked as it is.
+	const body = parsed as Reported<StatusReport>;
+	const checks = parsed.checks as Reported<StatusReport['checks']>;
 	const findings: Finding[] = [];
 	// A threshold is only applied to a check that ran. When one did not, the
 	// finding is that it failed, and what it would have measured is not known.
 	const unknown: string[] = [];
 
-	const names = new Set([...STATUS_CHECKS, ...Object.keys(checks)]);
+	// The checks this build expects, and any a newer app reports beside them.
+	const everyCheck: Record<string, unknown> = parsed.checks;
+	const names = new Set<string>([...STATUS_CHECKS, ...Object.keys(everyCheck)]);
 	for (const name of names) {
 		// A name that is not shaped like one is not repeated; the report's own
 		// `ok` below still catches whatever it was.
 		if (!CHECK_NAME.test(name)) continue;
-		const result = checks[name];
+		const result = everyCheck[name];
 		if (result === undefined) {
 			findings.push({ id: `check:${name}`, detail: 'missing from the status report' });
 		} else if (!isRecord(result) || result.ok !== true) {
@@ -271,10 +300,11 @@ export function evaluateStatus(outcome: Outcome): Verdict & { bootedAt: number |
 	if (!isRecord(rosters) || rosters.ok !== true) {
 		unknown.push('rosters-stale');
 	} else {
-		const { teams, stale, oldestAgeSeconds, ttlSeconds } = rosters;
+		const { teams, stale, neverSynced, oldestAgeSeconds, ttlSeconds } = rosters;
+		const uptimeSeconds = isRecord(body.process) ? body.process.uptimeSeconds : undefined;
 		const share =
 			isNumber(stale) && isNumber(teams) ? `; ${stale} of ${teams} teams are stale` : '';
-		if (!isNumber(ttlSeconds) || !isNumber(teams)) {
+		if (!isNumber(ttlSeconds) || !isNumber(teams) || !isNumber(neverSynced)) {
 			findings.push({ id: 'rosters-stale', detail: 'roster ages were not reported' });
 		} else if (teams === 0) {
 			findings.push({ id: 'rosters-stale', detail: 'the database holds no teams' });
@@ -282,6 +312,15 @@ export function evaluateStatus(outcome: Outcome): Verdict & { bootedAt: number |
 			findings.push({
 				id: 'rosters-stale',
 				detail: `the oldest roster was synced ${formatDuration(oldestAgeSeconds * 1000)} ago, and one is due a refresh after ${formatDuration(ttlSeconds * 1000)}${share}. The hourly sweep may have stopped`
+			});
+		} else if (
+			neverSynced > 0 &&
+			isNumber(uptimeSeconds) &&
+			uptimeSeconds > NEVER_SYNCED_GRACE_SECONDS
+		) {
+			findings.push({
+				id: 'rosters-stale',
+				detail: `${neverSynced} of ${teams} teams have never had a roster stored, ${formatDuration(uptimeSeconds * 1000)} after boot. Their league's feed may be refusing them`
 			});
 		}
 	}
@@ -334,6 +373,16 @@ const BEACON_MARKER = 'cloudflareinsights';
 export function evaluatePage(id: string, path: string, outcome: Outcome): Verdict {
 	// A page that did not arrive says nothing about what Cloudflare adds to it.
 	const failed = (detail: string): Verdict => ({ findings: [{ id, detail }], unknown: ['beacon'] });
+
+	// The app turning the probe away for its request rate is the app answering:
+	// everything a page probe is for (DNS, the certificate, Cloudflare, Fly, the
+	// server) worked. It happens without any fault here, since requests from
+	// every Worker on Cloudflare, anyone's, can arrive from one shared address
+	// and so share its limit. Only with the Retry-After the app sends, so that
+	// a 429 from anything else is still a failure.
+	if (outcome.kind === 'response' && outcome.status === 429 && outcome.retryAfter) {
+		return { findings: [], unknown: ['beacon'] };
+	}
 
 	const failure = notOk(outcome);
 	if (failure) return failed(failure);
@@ -672,14 +721,11 @@ export interface MonitorDeps {
 	log(entry: Record<string, unknown>): void;
 }
 
-function describeError(err: unknown): string {
-	return err instanceof Error ? err.message || err.name : String(err);
-}
-
 /** Read a body as text, giving up on it once it is longer than any real page. */
 async function readBody(response: Response): Promise<string> {
 	if (!response.body) return '';
-	const reader = response.body.getReader();
+	// A fetched body is bytes; the runtime's types leave its chunks as `any`.
+	const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
 	const decoder = new TextDecoder();
 	let text = '';
 	let bytes = 0;
@@ -713,6 +759,7 @@ async function request(deps: MonitorDeps, url: string, accept: string): Promise<
 			kind: 'response',
 			status: response.status,
 			contentType: response.headers.get('content-type') ?? '',
+			retryAfter: response.headers.get('retry-after'),
 			body: await readBody(response)
 		};
 	} catch (err) {
@@ -724,7 +771,7 @@ async function request(deps: MonitorDeps, url: string, accept: string): Promise<
 			kind: 'error',
 			reason: timedOut
 				? `no answer within ${FETCH_TIMEOUT_MS / 1000} s`
-				: `the request failed ${quote(describeError(err))}`
+				: `the request failed ${quote(messageOf(err))}`
 		};
 	}
 }
@@ -747,9 +794,9 @@ async function observe(deps: MonitorDeps): Promise<Observation> {
 		probe(deps, `${SITE}${path}`, 'text/html', (outcome) => evaluatePage(id, path, outcome));
 
 	const [health, status, site, edge] = await Promise.all([
-		probe(deps, `${ORIGIN}/api/health`, 'application/json', evaluateHealth),
-		probe(deps, `${ORIGIN}/api/status`, 'application/json', evaluateStatus),
-		page('site', '/'),
+		probe(deps, `${ORIGIN}${HEALTH_PATH}`, 'application/json', evaluateHealth),
+		probe(deps, `${ORIGIN}${STATUS_PATH}`, 'application/json', evaluateStatus),
+		page('site', SITE_PROBE_PATH),
 		page('edge', '/privacy')
 	]);
 
@@ -777,22 +824,7 @@ async function post(
 		deps.log({ event: 'post', ok: false, detail: 'ALERT_WEBHOOK_URL is not set', content });
 		return false;
 	}
-	let ok = false;
-	let detail: string;
-	try {
-		const response = await deps.fetch(webhook, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			// Nothing in a message may ping anyone, whatever text ends up in it.
-			body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-		});
-		ok = response.ok;
-		detail = `HTTP ${response.status}`;
-		await response.body?.cancel();
-	} catch (err) {
-		detail = describeError(err).replaceAll(webhook, '<webhook>').slice(0, 200);
-	}
+	const { ok, detail } = await postToDiscord(deps.fetch, webhook, content, FETCH_TIMEOUT_MS);
 	deps.log({ event: 'post', ok, detail, content });
 	return ok;
 }
@@ -823,7 +855,7 @@ export function createMonitor(deps: MonitorDeps): (env: Env, now: number) => Pro
 		try {
 			return { available: true, state: parseState(await store.get(STATE_KEY)) };
 		} catch (err) {
-			deps.log({ event: 'state', ok: false, detail: `read failed: ${describeError(err)}` });
+			deps.log({ event: 'state', ok: false, detail: `read failed: ${messageOf(err)}` });
 			return { available: false, state: null };
 		}
 	}
@@ -834,7 +866,7 @@ export function createMonitor(deps: MonitorDeps): (env: Env, now: number) => Pro
 			await store.put(STATE_KEY, serialize(state));
 			return true;
 		} catch (err) {
-			deps.log({ event: 'state', ok: false, detail: `write failed: ${describeError(err)}` });
+			deps.log({ event: 'state', ok: false, detail: `write failed: ${messageOf(err)}` });
 			return false;
 		}
 	}
@@ -889,13 +921,13 @@ export function createMonitor(deps: MonitorDeps): (env: Env, now: number) => Pro
 		} catch (err) {
 			// A bug here must not become a monitor that fails every run in silence;
 			// nor one that says so 288 times a day.
-			deps.log({ event: 'run', ok: false, detail: describeError(err) });
+			deps.log({ event: 'run', ok: false, detail: messageOf(err) });
 			if (now % BLIND_REPEAT_MS < RUN_INTERVAL_MS) {
 				await post(
 					deps,
 					env.ALERT_WEBHOOK_URL,
 					clip(
-						`**numbrrs: the uptime monitor itself failed** ${quote(describeError(err), 200)}\nNothing is being checked until this is fixed. It repeats every ${BLIND_REPEAT_MS / MINUTE} minutes.`
+						`**numbrrs: the uptime monitor itself failed** ${quote(messageOf(err), 200)}\nNothing is being checked until this is fixed. It repeats every ${BLIND_REPEAT_MS / MINUTE} minutes.`
 					)
 				);
 			}

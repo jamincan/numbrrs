@@ -1,4 +1,12 @@
-import { cacheTagsFor } from '../src/lib/edge-cache';
+import { isBot } from '#lib/bots.ts';
+import { EDGE_VARIANT_HEADER, cacheTagsFor, edgeVariant, pagePathOf } from '#lib/edge-cache.ts';
+import {
+	EDGE_ERROR_PATH,
+	MAX_EDGE_ERROR_MESSAGE,
+	MAX_EDGE_ERROR_PATH,
+	MAX_EDGE_ERROR_STACK,
+	type EdgeError
+} from '#lib/edge-errors.ts';
 import {
 	HIT_PATH,
 	MAX_HITS,
@@ -6,21 +14,21 @@ import {
 	MAX_HIT_REF,
 	MAX_HIT_UA,
 	type EdgeHit
-} from '../src/lib/edge-hits';
+} from '#lib/edge-hits.ts';
 import {
 	LOCALE_COOKIE,
 	localeFromPath,
 	localizePath,
 	negotiateLocale,
 	type Locale
-} from '../src/lib/i18n';
+} from '#lib/i18n/index.ts';
 import {
 	LEAGUE_COOKIE,
 	LEAGUE_PARAM,
 	isLeagueId,
 	resolveLeague,
 	type LeagueId
-} from '../src/lib/leagues';
+} from '#lib/leagues.ts';
 
 /**
  * Caches locale-dependent pages at the edge without needing Cloudflare's paid
@@ -79,7 +87,13 @@ import {
  * `TRAILING_SLASH_PARAM` in @sveltejs/kit's `runtime/shared.js`). The first
  * says which server loads to re-run, so two values really are two responses.
  */
-const SVELTEKIT_DATA_PARAMS = ['x-sveltekit-invalidated', 'x-sveltekit-trailing-slash'] as const;
+const SVELTEKIT_DATA_PARAMS = {
+	// One 0 or 1 per layout and page the route has; this site's deepest has
+	// three, and eight is room to grow.
+	'x-sveltekit-invalidated': /^[01]{1,8}$/,
+	// The origin checks for exactly this value; any other means the same as none.
+	'x-sveltekit-trailing-slash': /^1$/
+} as const;
 
 /**
  * Carries the origin's `Cache-Control` through the cache alongside the entry.
@@ -91,9 +105,36 @@ const SVELTEKIT_DATA_PARAMS = ['x-sveltekit-invalidated', 'x-sveltekit-trailing-
  */
 const ORIGIN_CACHE_CONTROL = 'x-origin-cache-control';
 
+/**
+ * A cookie's value, read exactly as the origin reads it: SvelteKit's
+ * `cookies.get` is `parseCookie` from the `cookie` package (v2), which trims
+ * spaces and tabs around the name and the value, keeps the first of a repeated
+ * name, and percent-decodes a value that has a `%` in it, keeping it as it
+ * stands if that fails. Quotes are left on.
+ *
+ * Any difference matters. A cookie the two sides read differently is one the
+ * Worker files under one slot while the origin renders another. The variant
+ * check in `fetch` is what stops such a page being stored; this is what keeps
+ * a request with an unusual but valid cookie cacheable at all.
+ */
 export function cookieValue(cookieHeader: string, name: string): string | undefined {
-	const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
-	return match?.[1];
+	for (const pair of cookieHeader.split(';')) {
+		const eq = pair.indexOf('=');
+		if (eq === -1 || trimCookieText(pair.slice(0, eq)) !== name) continue;
+		const value = trimCookieText(pair.slice(eq + 1));
+		if (!value.includes('%')) return value;
+		try {
+			return decodeURIComponent(value);
+		} catch {
+			return value;
+		}
+	}
+	return undefined;
+}
+
+/** `cookie`'s trim: spaces and tabs only, unlike `String.prototype.trim`. */
+function trimCookieText(text: string): string {
+	return text.replace(/^[ \t]+|[ \t]+$/g, '');
 }
 
 /**
@@ -110,18 +151,12 @@ export function bucketLocale(pathname: string, request: Request): Locale {
 	return negotiateLocale(cookie, request.headers.get('accept-language'));
 }
 
-/** What SvelteKit appends to a page's path to ask for its data alone. */
-const DATA_SUFFIX = '/__data.json';
-
 /**
  * Whether a path is the home page's, in either language, as the page or as its
  * data request. The home page is the only one that reads the league.
  */
 export function isHomePath(pathname: string): boolean {
-	const page = pathname.endsWith(DATA_SUFFIX)
-		? pathname.slice(0, -DATA_SUFFIX.length) || '/'
-		: pathname;
-	return localizePath(page, 'en') === '/';
+	return localizePath(pagePathOf(pathname), 'en') === '/';
 }
 
 /**
@@ -155,9 +190,13 @@ export function canonicalUrl(url: URL): URL {
 		const league = url.searchParams.get(LEAGUE_PARAM);
 		if (league !== null && isLeagueId(league)) canonical.searchParams.set(LEAGUE_PARAM, league);
 	}
-	for (const name of SVELTEKIT_DATA_PARAMS) {
+	// Only in the form SvelteKit's client sends them. Kept as sent, any value
+	// would be a cache slot of its own: a random one per request would miss
+	// every time, render at the origin every time, and fill the cache with
+	// copies of the same page.
+	for (const [name, form] of Object.entries(SVELTEKIT_DATA_PARAMS)) {
 		const value = url.searchParams.get(name);
-		if (value !== null) canonical.searchParams.set(name, value);
+		if (value !== null && form.test(value)) canonical.searchParams.set(name, value);
 	}
 	return canonical;
 }
@@ -177,6 +216,23 @@ export function cacheKeyUrl(url: URL, request: Request): URL {
 	key.searchParams.set('__locale', bucketLocale(url.pathname, request));
 	if (isHomePath(url.pathname)) key.searchParams.set('__league', bucketLeague(url, request));
 	return key;
+}
+
+/**
+ * What the origin must say it rendered for its answer to be stored under this
+ * request's key: the language in the key, and on the home page the league.
+ *
+ * The key is this Worker's prediction of what the origin will render. The
+ * origin's `EDGE_VARIANT_HEADER` says what it actually rendered, worked out
+ * from its own reading of the request. Where the two disagree, storing the
+ * page would serve it to everyone the prediction sends to that slot, so an
+ * answer naming anything else reaches its visitor without being stored.
+ */
+export function expectedVariant(url: URL, request: Request): string {
+	return edgeVariant(
+		bucketLocale(url.pathname, request),
+		isHomePath(url.pathname) ? bucketLeague(url, request) : undefined
+	);
 }
 
 /**
@@ -206,58 +262,74 @@ export default {
 		// This Worker is an optimisation in front of an origin that is complete
 		// without it, so if anything below throws, the request should go to the
 		// origin as though no Worker were attached rather than end in Cloudflare's
-		// error page. Armed only after the line above: the fallback re-sends the
-		// request, and one whose body was already read would arrive without it.
+		// error page. Caught here so the origin hears about it too; the runtime's
+		// own fallback stays armed for whatever gets past the catch. Only after
+		// the line above: the fallback re-sends the request, and one whose body
+		// was already read would arrive without it.
 		ctx.passThroughOnException();
-
-		const url = new URL(request.url);
-		const cacheKey = new Request(cacheKeyUrl(url, request).toString(), request);
-
-		const cache = caches.default;
-		const cached = await cache.match(cacheKey);
-		if (cached) {
-			try {
-				reportHit(request, url, env, ctx);
-			} catch {
-				// Counting a view is never a reason to lose the cached page: thrown
-				// from here, an error would send the request on to the origin.
-			}
-			return withOriginCacheControl(cached);
+		try {
+			return await handle(request, env, ctx);
+		} catch (err) {
+			reportException(err, request, env, ctx);
+			return fetch(request);
 		}
-
-		// The origin is asked for the canonical URL, not the one the visitor sent.
-		// The layout renders the query string into the language toggle's link, so
-		// a response fetched with the visitor's own parameters would put whatever
-		// they typed after `?` into the copy everyone else is served. The cost
-		// falls on the French redirect, which the origin builds from the URL it
-		// sees: a visitor sent from /game/x?utm_source=… to /fr/game/x arrives
-		// without the parameters. Nothing in the app reads them.
-		//
-		// A league the visitor named does go along, since the origin has to see
-		// it to render that league, and so it can end up in that link: the home
-		// page for a league is stored from whichever request missed first,
-		// `/?league=pwhl` or `/` with the cookie. Both are the same page, and the
-		// link is one a browser running the page's script puts right for the
-		// address it is actually on.
-		const response = await fetch(new Request(canonicalUrl(url).toString(), request));
-
-		const cacheControl = response.headers.get('cache-control') ?? '';
-		if (
-			response.status === 200 &&
-			cacheControl.includes('public') &&
-			cacheControl.includes('s-maxage')
-		) {
-			const stored = new Response(response.clone().body, response);
-			stored.headers.set(ORIGIN_CACHE_CONTROL, cacheControl);
-			// What lets the origin take this entry back out when the page changes, in
-			// every data centre at once; see #lib/edge-cache.ts. Only on the stored
-			// copy: a visitor has no use for it, and `cache.match` never returns it.
-			stored.headers.set('cache-tag', cacheTagsFor(url.pathname).join(','));
-			ctx.waitUntil(cache.put(cacheKey, stored));
-		}
-		return response;
 	}
 };
+
+async function handle(request: Request, env: Env | undefined, ctx: Context): Promise<Response> {
+	const url = new URL(request.url);
+	const cacheKey = new Request(cacheKeyUrl(url, request).toString(), request);
+
+	const cache = caches.default;
+	const cached = await cache.match(cacheKey);
+	if (cached) {
+		try {
+			reportHit(request, url, env, ctx);
+		} catch {
+			// Counting a view is never a reason to lose the cached page: thrown
+			// from here, an error would send the request on to the origin.
+		}
+		return withOriginCacheControl(cached);
+	}
+
+	// The origin is asked for the canonical URL, not the one the visitor sent.
+	// The layout renders the query string into the language toggle's link, so
+	// a response fetched with the visitor's own parameters would put whatever
+	// they typed after `?` into the copy everyone else is served. The cost
+	// falls on the French redirect, which the origin builds from the URL it
+	// sees: a visitor sent from /game/x?utm_source=… to /fr/game/x arrives
+	// without the parameters. Nothing in the app reads them.
+	//
+	// A league the visitor named does go along, since the origin has to see
+	// it to render that league, and so it can end up in that link: the home
+	// page for a league is stored from whichever request missed first,
+	// `/?league=pwhl` or `/` with the cookie. Both are the same page, and the
+	// link is one a browser running the page's script puts right for the
+	// address it is actually on.
+	const fromOrigin = await fetch(new Request(canonicalUrl(url).toString(), request));
+	const variant = fromOrigin.headers.get(EDGE_VARIANT_HEADER);
+	// The label is for this Worker alone. A fetched response's headers can't be
+	// changed, so taking it off means a copy around the same body.
+	const response = new Response(fromOrigin.body, fromOrigin);
+	response.headers.delete(EDGE_VARIANT_HEADER);
+
+	const cacheControl = response.headers.get('cache-control') ?? '';
+	if (
+		response.status === 200 &&
+		cacheControl.includes('public') &&
+		cacheControl.includes('s-maxage') &&
+		variant === expectedVariant(url, request)
+	) {
+		const stored = new Response(response.clone().body, response);
+		stored.headers.set(ORIGIN_CACHE_CONTROL, cacheControl);
+		// What lets the origin take this entry back out when the page changes, in
+		// every data centre at once; see #lib/edge-cache.ts. Only on the stored
+		// copy: a visitor has no use for it, and `cache.match` never returns it.
+		stored.headers.set('cache-tag', cacheTagsFor(url.pathname).join(','));
+		ctx.waitUntil(cache.put(cacheKey, stored));
+	}
+	return response;
+}
 
 /**
  * Reporting the views this cache answers.
@@ -333,10 +405,15 @@ function reportHit(request: Request, url: URL, env: Env | undefined, ctx: Contex
 	const ip = request.headers.get('cf-connecting-ip');
 	if (!ip || url.pathname.length > MAX_HIT_PATH) return;
 
+	// The origin would drop a bot's view on arrival; not sending it keeps the
+	// reports, and the POSTs that carry them, to people.
+	const ua = request.headers.get('user-agent') ?? '';
+	if (isBot(ua)) return;
+
 	queue.push({
 		path: url.pathname,
 		ip,
-		ua: (request.headers.get('user-agent') ?? '').slice(0, MAX_HIT_UA),
+		ua: ua.slice(0, MAX_HIT_UA),
 		ref: request.headers.get('referer')?.slice(0, MAX_HIT_REF) ?? null
 	});
 
@@ -359,4 +436,56 @@ function reportHit(request: Request, url: URL, env: Env | undefined, ctx: Contex
 			return sendQueued(endpoint, token);
 		})
 	);
+}
+
+/**
+ * Reporting this Worker's own exceptions to the origin, which records them as
+ * source `edge` for `/admin` and the alert channel (see #lib/edge-errors.ts).
+ * Without it a fault here would show only as a falling hit rate: the visitor
+ * is answered by the origin either way.
+ *
+ * A fault in this code tends to throw on every request, so each isolate sends
+ * a given message at most once per `ERROR_REPORT_EVERY_MS`. Many isolates
+ * across many data centres will still each send one, which the origin's alert
+ * cooldowns fold into a single ping with a count.
+ */
+const ERROR_REPORT_EVERY_MS = 5 * 60 * 1000;
+const MAX_ERRORS_TRACKED = 50;
+const errorsReportedAt = new Map<string, number>();
+
+/** Never throws: it runs in the catch that keeps the visitor's request alive. */
+function reportException(err: unknown, request: Request, env: Env | undefined, ctx: Context): void {
+	try {
+		const token = env?.EDGE_TOKEN;
+		if (!token) return;
+
+		const message = (
+			err instanceof Error ? `${err.name}: ${err.message}` : `Thrown: ${String(err)}`
+		).slice(0, MAX_EDGE_ERROR_MESSAGE);
+		const now = Date.now();
+		const last = errorsReportedAt.get(message);
+		if (last !== undefined && now - last < ERROR_REPORT_EVERY_MS) return;
+		if (errorsReportedAt.size >= MAX_ERRORS_TRACKED) errorsReportedAt.clear();
+		errorsReportedAt.set(message, now);
+
+		const url = new URL(request.url);
+		const report: EdgeError = {
+			message,
+			stack: err instanceof Error && err.stack ? err.stack.slice(0, MAX_EDGE_ERROR_STACK) : null,
+			path: url.pathname.slice(0, MAX_EDGE_ERROR_PATH)
+		};
+		ctx.waitUntil(
+			fetch(new URL(EDGE_ERROR_PATH, url.origin).toString(), {
+				method: 'POST',
+				headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+				body: JSON.stringify(report)
+			})
+				.then((response) => response.body?.cancel())
+				.catch(() => {
+					// The origin is unreachable; so is the place this would be recorded.
+				})
+		);
+	} catch {
+		// Reporting is never a reason to lose the visitor's request.
+	}
 }

@@ -1,5 +1,8 @@
 import Database from 'better-sqlite3';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type { ErrorReport } from './alerts.ts';
 
 /**
  * The purge module keeps its queue in module scope, so each test imports it
@@ -9,7 +12,8 @@ const env = vi.hoisted(() => ({
 	dev: false,
 	version: 'build-2',
 	token: 'purge-token' as string | undefined,
-	zone: 'zone-1' as string | undefined
+	zone: 'zone-1' as string | undefined,
+	app: 'numbrrs' as string | undefined
 }));
 
 vi.mock('$app/env', async (importOriginal) => ({
@@ -21,21 +25,20 @@ vi.mock('$app/env', async (importOriginal) => ({
 		return env.version;
 	}
 }));
-vi.mock('$app/env/private', () => ({
-	ALERT_WEBHOOK_URL: undefined,
-	ADMIN_TOKEN: undefined,
-	ADMIN_DIRECT: false,
-	EDGE_TOKEN: undefined,
+vi.mock('$app/env/private', async () => ({
+	...(await import('#lib/server/test-env.ts')).UNSET_ENV,
 	get CLOUDFLARE_PURGE_TOKEN() {
 		return env.token;
 	},
 	get CLOUDFLARE_ZONE_ID() {
 		return env.zone;
 	},
-	DATABASE_URL: ':memory:'
+	get FLY_APP_NAME() {
+		return env.app;
+	}
 }));
 
-const reportError = vi.hoisted(() => vi.fn());
+const reportError = vi.hoisted(() => vi.fn<(report: ErrorReport) => string>());
 vi.mock('#lib/server/alerts.ts', () => ({ reportError }));
 
 type Purge = typeof import('./edge-purge.ts');
@@ -82,7 +85,13 @@ function purgedBuilds(): string[] {
 
 beforeEach(async () => {
 	vi.useFakeTimers();
-	Object.assign(env, { dev: false, version: 'build-2', token: 'purge-token', zone: 'zone-1' });
+	Object.assign(env, {
+		dev: false,
+		version: 'build-2',
+		token: 'purge-token',
+		zone: 'zone-1',
+		app: 'numbrrs'
+	});
 	reportError.mockClear();
 	fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => ACCEPTED());
 	vi.stubGlobal('fetch', fetchMock);
@@ -151,6 +160,26 @@ describe('queuePurge', () => {
 		expect(purge.purgeConfigured()).toBe(false);
 	});
 
+	it.each([
+		['a local build', undefined],
+		['another Fly app', 'numbrrs-staging']
+	])('sends nothing from %s, even holding both secrets', async (_, app) => {
+		env.app = app;
+		purge.queuePurge(['home']);
+		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS * 10);
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(purge.purgeConfigured()).toBe(false);
+	});
+
+	it('names the production app that fly.toml deploys', () => {
+		const flyToml = readFileSync(
+			fileURLToPath(new URL('../../../fly.toml', import.meta.url)),
+			'utf8'
+		);
+		expect(flyToml).toMatch(new RegExp(`^app = '${purge.PRODUCTION_FLY_APP}'$`, 'm'));
+	});
+
 	it('sends nothing from a dev server, whose syncs are not the real site’s', async () => {
 		env.dev = true;
 		purge.queuePurge(['home']);
@@ -169,7 +198,8 @@ describe('a purge that fails', () => {
 		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
 
 		expect(reportError).toHaveBeenCalledTimes(1);
-		const report = reportError.mock.calls[0]?.[0];
+		// One call, checked above.
+		const report = reportError.mock.calls[0]![0];
 		expect(report).toMatchObject({ source: 'server', route: 'edge:purge' });
 		expect(report.message).toContain('refused');
 		expect(report.stack).toContain('status: 403');
@@ -245,12 +275,16 @@ describe('a purge that fails', () => {
 });
 
 describe('purgeAfterDeploy', () => {
-	it('purges every page once a new build boots, and records it', async () => {
+	it('purges every page as a new build boots, records it, and purges once more later', async () => {
 		purge.purgeAfterDeploy();
-		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
+		await vi.advanceTimersByTimeAsync(0);
 
 		expect(sentTags()).toEqual([['page']]);
 		expect(purgedBuilds()).toEqual(['edge:purged:build-2']);
+
+		// The second is for a machine still on the old build putting a page back.
+		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
+		expect(sentTags()).toEqual([['page'], ['page']]);
 	});
 
 	it('does not purge again when the same build restarts', async () => {
@@ -261,7 +295,8 @@ describe('purgeAfterDeploy', () => {
 		purge.purgeAfterDeploy();
 		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS * 10);
 
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		// Both of the first boot's purges, and none from the restart.
+		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
 	it('purges for the next build, and keeps only its record', async () => {
@@ -273,7 +308,7 @@ describe('purgeAfterDeploy', () => {
 		purge.purgeAfterDeploy();
 		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
 
-		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock).toHaveBeenCalledTimes(4);
 		expect(purgedBuilds()).toEqual(['edge:purged:build-3']);
 	});
 
@@ -285,15 +320,15 @@ describe('purgeAfterDeploy', () => {
 		expect(purgedBuilds()).toEqual([]);
 	});
 
-	it('records the build once a retried purge goes through', async () => {
+	it('records the build once a later purge goes through, when the first is turned away', async () => {
 		fetchMock
 			.mockImplementationOnce(async () => answer(429, {}))
 			.mockImplementation(async () => ACCEPTED());
 		purge.purgeAfterDeploy();
-		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
+		await vi.advanceTimersByTimeAsync(0);
 		expect(purgedBuilds()).toEqual([]);
 
-		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS * 2);
+		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS);
 		expect(purgedBuilds()).toEqual(['edge:purged:build-2']);
 	});
 
@@ -305,6 +340,18 @@ describe('purgeAfterDeploy', () => {
 
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(log).toHaveBeenCalledWith(expect.stringContaining('CLOUDFLARE_PURGE_TOKEN'));
+		log.mockRestore();
+	});
+
+	it('says in the boot output that a server off production purges nothing', async () => {
+		env.app = undefined;
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		purge.purgeAfterDeploy();
+		await vi.advanceTimersByTimeAsync(purge.PURGE_DELAY_MS * 10);
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(purgedBuilds()).toEqual([]);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining('not running as the Fly app numbrrs'));
 		log.mockRestore();
 	});
 

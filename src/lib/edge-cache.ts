@@ -1,4 +1,4 @@
-import { localizePath } from './i18n/index';
+import { localizePath } from './i18n/index.ts';
 
 /**
  * The cache tags the Cloudflare Worker files each stored page under, and the
@@ -25,8 +25,35 @@ export const PAGE_TAG = 'page';
  */
 export const HOME_TAG = 'home';
 
-/** What SvelteKit appends to a page's path to ask for its data alone. */
+/**
+ * The header the origin labels a localized page with: which language it
+ * rendered and, on the home page, which league. The Worker files each page
+ * under a slot it predicts from the request, and stores the origin's answer
+ * only when this label matches that slot (see `expectedVariant` in
+ * cloudflare/locale-cache-worker.ts). The Worker takes it off before any
+ * visitor sees it.
+ */
+export const EDGE_VARIANT_HEADER = 'x-edge-variant';
+
+/** The value of `EDGE_VARIANT_HEADER`: `en`, or `fr;pwhl` on the home page. */
+export function edgeVariant(locale: string, league: string | undefined): string {
+	return league === undefined ? locale : `${locale};${league}`;
+}
+
+/**
+ * What SvelteKit appends to a page's path to ask for its data alone, which is
+ * how a client-side navigation arrives.
+ */
 const DATA_SUFFIX = '/__data.json';
+
+/**
+ * The page a path belongs to: itself, or the page whose data it asks for. What
+ * the Worker keys and tags a stored copy by and what the origin counts a view
+ * against all start here, so a data request always goes with its page.
+ */
+export function pagePathOf(pathname: string): string {
+	return pathname.endsWith(DATA_SUFFIX) ? pathname.slice(0, -DATA_SUFFIX.length) || '/' : pathname;
+}
 
 /** One team's page. Codes are stored uppercase; the tag doesn't depend on it. */
 export function teamTag(league: string, code: string): string {
@@ -38,10 +65,7 @@ const TEAM_PAGE = /^\/game\/([^/]+)\/([^/]+)$/;
 
 /** The tags for whatever the Worker stores under this path. */
 export function cacheTagsFor(pathname: string): string[] {
-	const page = pathname.endsWith(DATA_SUFFIX)
-		? pathname.slice(0, -DATA_SUFFIX.length) || '/'
-		: pathname;
-	const bare = localizePath(page, 'en');
+	const bare = localizePath(pagePathOf(pathname), 'en');
 	if (bare === '/') return [PAGE_TAG, HOME_TAG];
 
 	const team = TEAM_PAGE.exec(bare);

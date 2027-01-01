@@ -1,16 +1,45 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { MAX_HITS, MAX_HIT_PATH, MAX_HIT_REF, MAX_HIT_UA } from '../src/lib/edge-hits';
-import { negotiateLocale } from '../src/lib/i18n';
-import { LEAGUE_IDS, resolveLeague } from '../src/lib/leagues';
+import { EDGE_VARIANT_HEADER, edgeVariant } from '#lib/edge-cache.ts';
+import { MAX_HITS, MAX_HIT_PATH, MAX_HIT_REF, MAX_HIT_UA } from '#lib/edge-hits.ts';
+import { localeFromPath, negotiateLocale } from '#lib/i18n/index.ts';
+import { LEAGUE_IDS, resolveLeague } from '#lib/leagues.ts';
 import worker, {
 	bucketLeague,
 	bucketLocale,
 	cacheKeyUrl,
 	canonicalUrl,
 	cookieValue,
+	expectedVariant,
 	isHomePath,
 	type Env
-} from './locale-cache-worker';
+} from './locale-cache-worker.ts';
+
+/**
+ * A cookie as SvelteKit's `cookies.get` reads it on the origin, written out
+ * independently of the Worker's `cookieValue` so the two can be compared:
+ * `parseCookie` from `cookie` v2, which splits on `;`, trims spaces and tabs,
+ * keeps the first of a repeated name and percent-decodes where it can.
+ */
+function originCookie(header: string, name: string): string | undefined {
+	const found = new Map<string, string>();
+	for (const pair of header.split(';')) {
+		const [rawName = '', ...rest] = pair.split('=');
+		if (rest.length === 0) continue;
+		const key = rawName.replace(/^[ \t]+|[ \t]+$/g, '');
+		if (found.has(key)) continue;
+		const raw = rest.join('=').replace(/^[ \t]+|[ \t]+$/g, '');
+		let value = raw;
+		if (raw.includes('%')) {
+			try {
+				value = decodeURIComponent(raw);
+			} catch {
+				value = raw;
+			}
+		}
+		found.set(key, value);
+	}
+	return found.get(name);
+}
 
 function requestWith(headers: Record<string, string>): Request {
 	return new Request('https://numbrrs.app/privacy', { headers });
@@ -24,6 +53,24 @@ describe('cookieValue', () => {
 	it('is undefined when the cookie is absent', () => {
 		expect(cookieValue('a=1; b=2', 'numbrrs_locale')).toBeUndefined();
 		expect(cookieValue('', 'numbrrs_locale')).toBeUndefined();
+	});
+
+	// Every spelling here once read differently on the two sides, or could: the
+	// Worker then filed a page under one slot while the origin rendered another.
+	it.each([
+		['numbrrs_league=%70whl'],
+		['numbrrs_league = pwhl'],
+		['numbrrs_league=\tpwhl\t'],
+		['numbrrs_league="pwhl"'],
+		['numbrrs_league=%E0%A4%A'],
+		['numbrrs_league=pwhl; numbrrs_league=ohl'],
+		['junk; numbrrs_league=pwhl'],
+		['numbrrs_league=pw=hl'],
+		['xnumbrrs_league=ohl; numbrrs_league=pwhl'],
+		['numbrrs_league='],
+		['numbrrs_league']
+	])('reads %j exactly as the origin does', (header) => {
+		expect(cookieValue(header, 'numbrrs_league')).toBe(originCookie(header, 'numbrrs_league'));
 	});
 });
 
@@ -80,6 +127,17 @@ describe('canonicalUrl', () => {
 				'https://numbrrs.app/game/pwhl/MTL/__data.json?x-sveltekit-invalidated=01&x-sveltekit-trailing-slash=1'
 			)
 		).toBe(expected);
+	});
+
+	it.each([
+		['a made-up invalidation value', 'x-sveltekit-invalidated=a8f3k2'],
+		['an over-long one', `x-sveltekit-invalidated=${'1'.repeat(9)}`],
+		['an empty one', 'x-sveltekit-invalidated='],
+		['a trailing-slash value other than 1', 'x-sveltekit-trailing-slash=yes']
+	])("drops SvelteKit's parameters in a form its client never sends: %s", (_, query) => {
+		expect(canonical(`https://numbrrs.app/game/pwhl/MTL/__data.json?${query}`)).toBe(
+			'https://numbrrs.app/game/pwhl/MTL/__data.json'
+		);
 	});
 
 	it('stays on the same host when the path starts with two slashes', () => {
@@ -254,6 +312,9 @@ describe('fetch handler', () => {
 		async put(key: Request, response: Response): Promise<void> {
 			if (key.method !== 'GET') throw new TypeError('Cannot cache a non-GET request.');
 			if (response.status === 206) throw new TypeError('Cannot cache a 206 response.');
+			if (response.headers.get('vary')?.includes('*')) {
+				throw new TypeError('Cannot cache a response with Vary: *.');
+			}
 			stored.set(key.url, response);
 		}
 	};
@@ -290,9 +351,18 @@ describe('fetch handler', () => {
 			},
 			passThroughOnException: vi.fn()
 		};
-		vi.stubGlobal('fetch', (input: Request | string, init: RequestInit = {}) =>
-			typeof input === 'string' ? hitEndpoint(input, init) : origin(input)
-		);
+		vi.stubGlobal('fetch', async (input: Request | string, init: RequestInit = {}) => {
+			if (typeof input === 'string') return hitEndpoint(input, init);
+			const response = await origin(input);
+			// The real origin labels every page with what it rendered. A fake origin
+			// that doesn't is taken to have rendered what the Worker predicted, which
+			// is what the tests not about the label assume; the ones that are about it
+			// label their answers themselves.
+			if (!response.headers.has(EDGE_VARIANT_HEADER)) {
+				response.headers.set(EDGE_VARIANT_HEADER, expectedVariant(new URL(input.url), input));
+			}
+			return response;
+		});
 		vi.stubGlobal('caches', { default: fakeCache });
 	});
 
@@ -412,6 +482,43 @@ describe('fetch handler', () => {
 		expect(stored.size).toBe(2);
 	});
 
+	it.each([
+		['another language', 'en'],
+		['a league on a page without one', 'fr;nhl'],
+		['an empty label', ''],
+		['a malformed label', 'fr;'],
+		['a label in another case', 'FR']
+	])('stores nothing when the origin answers with %s', async (_, label) => {
+		originReturns('english', {
+			headers: { 'cache-control': PAGE_CACHE, [EDGE_VARIANT_HEADER]: label }
+		});
+		const french = { 'accept-language': 'fr' };
+
+		await get('https://numbrrs.app/privacy', french);
+		await get('https://numbrrs.app/privacy', french);
+
+		expect(stored.size).toBe(0);
+		expect(origin).toHaveBeenCalledTimes(2);
+	});
+
+	it('files a page under the language an encoded cookie names', async () => {
+		const headers = { 'accept-language': 'fr', cookie: 'numbrrs_locale=%65n' };
+
+		await get('https://numbrrs.app/privacy', headers);
+
+		expect([...stored.keys()]).toEqual(['https://numbrrs.app/privacy?__locale=en']);
+	});
+
+	it('keeps the label off what the visitor gets and what is stored', async () => {
+		const miss = await get('https://numbrrs.app/game/pwhl/MTL');
+		const hit = await get('https://numbrrs.app/game/pwhl/MTL');
+
+		expect(stored.size).toBe(1);
+		expect(miss.headers.get(EDGE_VARIANT_HEADER)).toBeNull();
+		expect(hit.headers.get(EDGE_VARIANT_HEADER)).toBeNull();
+		expect([...stored.values()][0]?.headers.get(EDGE_VARIANT_HEADER)).toBeNull();
+	});
+
 	it('shares one entry across cookies and languages under the /fr prefix', async () => {
 		await get('https://numbrrs.app/fr/privacy', { 'accept-language': 'en' });
 		await get('https://numbrrs.app/fr/privacy', { cookie: 'numbrrs_locale=en' });
@@ -522,7 +629,7 @@ describe('fetch handler', () => {
 				const url = new URL(request.url);
 				const cookies = request.headers.get('cookie') ?? '';
 				const locale = negotiateLocale(
-					cookieValue(cookies, 'numbrrs_locale'),
+					originCookie(cookies, 'numbrrs_locale'),
 					request.headers.get('accept-language')
 				);
 				if (!url.pathname.startsWith('/fr') && locale === 'fr') {
@@ -533,10 +640,13 @@ describe('fetch handler', () => {
 				}
 				const league = resolveLeague(
 					url.searchParams.get('league'),
-					cookieValue(cookies, 'numbrrs_league')
+					originCookie(cookies, 'numbrrs_league')
 				);
 				return new Response(`${url.pathname} ${league}`, {
-					headers: { 'cache-control': PAGE_CACHE }
+					headers: {
+						'cache-control': PAGE_CACHE,
+						[EDGE_VARIANT_HEADER]: edgeVariant(localeFromPath(url.pathname), league)
+					}
 				});
 			});
 		});
@@ -665,6 +775,36 @@ describe('fetch handler', () => {
 			expect(origin).toHaveBeenCalledTimes(3);
 		});
 
+		it('stores the league an encoded cookie names under that league, not the default', async () => {
+			expect(await body('https://numbrrs.app/', { cookie: 'numbrrs_league=%70whl' })).toBe(
+				'/ pwhl'
+			);
+			expect(await body('https://numbrrs.app/', { cookie: 'numbrrs_league = pwhl' })).toBe(
+				'/ pwhl'
+			);
+			expect(origin).toHaveBeenCalledTimes(1);
+
+			// A visitor with no cookie still gets the default league, from the origin.
+			expect(await body('https://numbrrs.app/')).toBe('/ nhl');
+			expect(origin).toHaveBeenCalledTimes(2);
+		});
+
+		it('stores nothing when the origin rendered a league other than the slot', async () => {
+			// However the two came to disagree, the origin's word is final.
+			origin.mockImplementation(
+				async () =>
+					new Response('/ pwhl', {
+						headers: { 'cache-control': PAGE_CACHE, [EDGE_VARIANT_HEADER]: 'en;pwhl' }
+					})
+			);
+
+			expect(await body('https://numbrrs.app/')).toBe('/ pwhl');
+			await get('https://numbrrs.app/');
+
+			expect(stored.size).toBe(0);
+			expect(origin).toHaveBeenCalledTimes(2);
+		});
+
 		it('does not store a home page the origin would not share', async () => {
 			// What the origin sends while a league's teams are still missing.
 			originReturns('<html>syncing</html>', { headers: { 'cache-control': 'private, no-store' } });
@@ -721,6 +861,20 @@ describe('fetch handler', () => {
 		afterEach(async () => {
 			await vi.runAllTimersAsync();
 			vi.useRealTimers();
+		});
+
+		it('reports nothing for a bot, which the origin would only drop', async () => {
+			const crawler = { ...VISITOR, 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)' };
+			await visit(TEAM_PAGE, crawler);
+			await visit(TEAM_PAGE, crawler);
+			await visit(TEAM_PAGE, { ...VISITOR, 'user-agent': '' });
+			await vi.advanceTimersByTimeAsync(WAIT * 2);
+			expect(hitEndpoint).not.toHaveBeenCalled();
+
+			// A person's view of the same cached page still goes.
+			await visit(TEAM_PAGE);
+			await vi.advanceTimersByTimeAsync(WAIT * 2);
+			expect(reports().flatMap((r) => r.hits)).toHaveLength(1);
 		});
 
 		it('reports a hit after the wait, and never a miss', async () => {
@@ -841,13 +995,14 @@ describe('fetch handler', () => {
 			expect(hit?.ref).toHaveLength(MAX_HIT_REF);
 		});
 
-		it('reports a visitor who sent no user agent or referrer, for the origin to judge', async () => {
+		it('reports a visitor who sent no referrer', async () => {
+			const direct = { 'cf-connecting-ip': '203.0.113.7', 'user-agent': VISITOR['user-agent'] };
 			await visit(TEAM_PAGE);
-			await visit(TEAM_PAGE, { 'cf-connecting-ip': '203.0.113.7' });
+			await visit(TEAM_PAGE, direct);
 			await vi.advanceTimersByTimeAsync(WAIT);
 
 			expect(reports()[0]?.hits).toEqual([
-				{ path: '/game/pwhl/MTL', ip: '203.0.113.7', ua: '', ref: null }
+				{ path: '/game/pwhl/MTL', ip: '203.0.113.7', ua: VISITOR['user-agent'], ref: null }
 			]);
 		});
 
@@ -920,6 +1075,77 @@ describe('fetch handler', () => {
 
 			expect(hitEndpoint).toHaveBeenCalledTimes(1);
 			expect(reports()[0]?.hits).toHaveLength(2);
+		});
+	});
+
+	describe('reporting its own exceptions', () => {
+		const ENV: Env = { EDGE_TOKEN: 'test-edge-token-not-a-real-secret' };
+		const PAGE = 'https://numbrrs.app/game/nhl/TOR?utm_source=x';
+
+		/** The module remembers what it has reported, so each test throws its own. */
+		function cacheThrows(message: string) {
+			vi.spyOn(fakeCache, 'match').mockRejectedValue(new TypeError(message));
+		}
+
+		async function visit(env: Env | undefined = ENV): Promise<Response> {
+			const response = await worker.fetch(new Request(PAGE), env, ctx);
+			await Promise.all(pending.splice(0));
+			return response;
+		}
+
+		const errorReports = () =>
+			hitEndpoint.mock.calls
+				.filter(([url]) => url === 'https://numbrrs.app/api/edge-error')
+				.map(([, init]) => ({
+					authorization: new Headers(init.headers).get('authorization'),
+					body: JSON.parse(String(init.body)) as unknown
+				}));
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it('still answers from the origin, and tells it what went wrong', async () => {
+			cacheThrows('the cache broke');
+			originReturns('<html>from the origin</html>');
+
+			const response = await visit();
+
+			expect(await response.text()).toBe('<html>from the origin</html>');
+			expect(errorReports()).toEqual([
+				{
+					authorization: 'Bearer test-edge-token-not-a-real-secret',
+					body: {
+						message: 'TypeError: the cache broke',
+						stack: expect.stringContaining('the cache broke') as string,
+						// The path alone: a query string is the visitor's, not the fault's.
+						path: '/game/nhl/TOR'
+					}
+				}
+			]);
+		});
+
+		it('reports the same fault once in five minutes, then again', async () => {
+			let now = 1_800_000_000_000;
+			vi.spyOn(Date, 'now').mockImplementation(() => now);
+			cacheThrows('throws on every request');
+
+			await visit();
+			await visit();
+			expect(errorReports()).toHaveLength(1);
+
+			now += 5 * 60 * 1000;
+			await visit();
+			expect(errorReports()).toHaveLength(2);
+		});
+
+		it('reports nothing without the secret, and still answers', async () => {
+			cacheThrows('no secret to report with');
+
+			const response = await visit({});
+
+			expect(response.status).toBe(200);
+			expect(errorReports()).toEqual([]);
 		});
 	});
 });

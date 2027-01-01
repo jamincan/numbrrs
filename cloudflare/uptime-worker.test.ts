@@ -1,4 +1,6 @@
+import { isBot } from '#lib/bots.ts';
 import { describe, expect, it, vi } from 'vitest';
+import type { Reported, StatusReport } from '#lib/status-report.ts';
 import {
 	USER_AGENT,
 	advance,
@@ -17,7 +19,7 @@ import {
 	type MonitorState,
 	type Observation,
 	type Outcome
-} from './uptime-worker';
+} from './uptime-worker.ts';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -42,22 +44,36 @@ function json(body: unknown, status = 200): Outcome {
 	};
 }
 
-function html(body: string, status = 200): Outcome {
+function html(body: string, status = 200): Extract<Outcome, { kind: 'response' }> {
 	return { kind: 'response', status, contentType: 'text/html; charset=utf-8', body };
 }
 
 interface StatusOverrides {
 	ok?: boolean;
 	bootedAt?: number;
-	checks?: Record<string, unknown>;
+	/**
+	 * Replaces whole checks. Typed as what the probe may receive rather than
+	 * what the app sends, since these tests are about reports that are broken,
+	 * partial, or from a newer build with a check this one doesn't know.
+	 */
+	checks?: Reported<StatusReport['checks']> & Record<string, unknown>;
 }
 
-function statusReport(overrides: StatusOverrides = {}): Record<string, unknown> {
+/**
+ * A healthy report, as the app builds it: checked against the app's own type,
+ * so this can't drift from what the probe is really sent.
+ */
+function healthyReport(bootedAt: number): StatusReport {
 	return {
-		ok: overrides.ok ?? true,
+		ok: true,
 		at: T0,
 		build: '1795000000000',
-		process: { bootedAt: overrides.bootedAt ?? T0 - 48 * HOUR, uptimeSeconds: 172_800 },
+		process: {
+			bootedAt,
+			uptimeSeconds: 172_800,
+			rssBytes: 120_000_000,
+			heapUsedBytes: 40_000_000
+		},
 		checks: {
 			database: { ok: true },
 			write: { ok: true },
@@ -68,10 +84,25 @@ function statusReport(overrides: StatusOverrides = {}): Record<string, unknown> 
 				freePercent: 90,
 				databaseBytes: 20_000_000
 			},
-			rosters: { ok: true, teams: 105, stale: 0, oldestAgeSeconds: 40_000, ttlSeconds: 43_200 },
-			alerts: { ok: true, configured: true, lastPostOk: null, lastPostAgeSeconds: null },
-			...overrides.checks
+			rosters: {
+				ok: true,
+				teams: 105,
+				stale: 0,
+				neverSynced: 0,
+				oldestAgeSeconds: 40_000,
+				ttlSeconds: 45_000
+			},
+			alerts: { ok: true, configured: true, lastPostOk: null, lastPostAgeSeconds: null }
 		}
+	};
+}
+
+function statusReport(overrides: StatusOverrides = {}): Reported<StatusReport> {
+	const healthy = healthyReport(overrides.bootedAt ?? T0 - 48 * HOUR);
+	return {
+		...healthy,
+		ok: overrides.ok ?? true,
+		checks: { ...healthy.checks, ...overrides.checks }
 	};
 }
 
@@ -198,7 +229,14 @@ describe('evaluateStatus', () => {
 				json(
 					statusReport({
 						checks: {
-							rosters: { ok: true, teams: 105, stale: 97, oldestAgeSeconds, ttlSeconds: 43_200 }
+							rosters: {
+								ok: true,
+								teams: 105,
+								stale: 97,
+								neverSynced: 0,
+								oldestAgeSeconds,
+								ttlSeconds: 43_200
+							}
 						}
 					})
 				)
@@ -211,12 +249,88 @@ describe('evaluateStatus', () => {
 		expect(finding?.detail).toContain('97 of 105 teams are stale');
 	});
 
+	it('flags a roster that has never synced, once the machine has been up three hours', () => {
+		const verdict = (uptimeSeconds: number) =>
+			evaluateStatus(
+				json({
+					...statusReport({
+						checks: {
+							rosters: {
+								ok: true,
+								teams: 105,
+								stale: 2,
+								neverSynced: 2,
+								oldestAgeSeconds: 40_000,
+								ttlSeconds: 43_200
+							}
+						}
+					}),
+					process: { bootedAt: T0 - uptimeSeconds * 1000, uptimeSeconds }
+				})
+			);
+
+		expect(verdict(3 * 3600).findings).toEqual([]);
+		const [finding] = verdict(3 * 3600 + 60).findings;
+		expect(finding?.id).toBe('rosters-stale');
+		expect(finding?.detail).toContain('2 of 105 teams have never had a roster stored');
+	});
+
+	it('flags never-synced rosters even when no roster has synced at all', () => {
+		const verdict = evaluateStatus(
+			json(
+				statusReport({
+					checks: {
+						rosters: {
+							ok: true,
+							teams: 105,
+							stale: 105,
+							neverSynced: 105,
+							oldestAgeSeconds: null,
+							ttlSeconds: 43_200
+						}
+					}
+				})
+			)
+		);
+
+		expect(ids(verdict)).toEqual(['rosters-stale']);
+	});
+
+	it('treats a missing never-synced count as roster ages not reported', () => {
+		const verdict = evaluateStatus(
+			json(
+				statusReport({
+					checks: {
+						rosters: {
+							ok: true,
+							teams: 105,
+							stale: 0,
+							oldestAgeSeconds: 40_000,
+							ttlSeconds: 43_200
+						}
+					}
+				})
+			)
+		);
+
+		expect(verdict.findings).toEqual([
+			{ id: 'rosters-stale', detail: 'roster ages were not reported' }
+		]);
+	});
+
 	it('flags a database with no teams in it', () => {
 		const verdict = evaluateStatus(
 			json(
 				statusReport({
 					checks: {
-						rosters: { ok: true, teams: 0, stale: 0, oldestAgeSeconds: null, ttlSeconds: 43_200 }
+						rosters: {
+							ok: true,
+							teams: 0,
+							stale: 0,
+							neverSynced: 0,
+							oldestAgeSeconds: null,
+							ttlSeconds: 43_200
+						}
 					}
 				})
 			)
@@ -274,6 +388,22 @@ describe('evaluateStatus', () => {
 describe('evaluatePage', () => {
 	it("passes the app's own page", () => {
 		expect(evaluatePage('site', '/', html(PAGE))).toEqual({ findings: [], unknown: [] });
+	});
+
+	it("passes the app's own 429, which is the app answering", () => {
+		const limited: Outcome = { ...html('Too Many Requests', 429), retryAfter: '30' };
+
+		expect(evaluatePage('site', '/?uptime=1', limited)).toEqual({
+			findings: [],
+			unknown: ['beacon']
+		});
+	});
+
+	it('fails a 429 without the Retry-After the app sends, and any other error status', () => {
+		expect(ids(evaluatePage('site', '/', html('Too Many Requests', 429)))).toEqual(['site']);
+		expect(ids(evaluatePage('site', '/', { ...html('Down', 503), retryAfter: '30' }))).toEqual([
+			'site'
+		]);
 	});
 
 	it('fails an error page, quoting no more of it than a sanitised title', () => {
@@ -629,7 +759,7 @@ function harness() {
 	const routes: Record<string, keyof typeof site> = {
 		'https://numbrrs.fly.dev/api/health': 'health',
 		'https://numbrrs.fly.dev/api/status': 'status',
-		'https://numbrrs.app/': 'home',
+		'https://numbrrs.app/?uptime=1': 'home',
 		'https://numbrrs.app/privacy': 'privacy',
 		[WEBHOOK]: 'webhook'
 	};
@@ -689,7 +819,7 @@ describe('the monitor', () => {
 
 		const probes = h.requests.filter(({ url }) => url !== WEBHOOK);
 		expect(probes.map(({ url }) => url).sort()).toEqual([
-			'https://numbrrs.app/',
+			'https://numbrrs.app/?uptime=1',
 			'https://numbrrs.app/privacy',
 			'https://numbrrs.fly.dev/api/health',
 			'https://numbrrs.fly.dev/api/status'
@@ -701,16 +831,11 @@ describe('the monitor', () => {
 			expect(init.redirect).toBe('manual');
 			expect(init.signal).toBeInstanceOf(AbortSignal);
 		}
-		const home = probes.find(({ url }) => url === 'https://numbrrs.app/')!;
+		const home = probes.find(({ url }) => url === 'https://numbrrs.app/?uptime=1')!;
 		expect((home.init.headers as Record<string, string>).accept).toBe('text/html');
 	});
 
-	it("is a bot by the app's own filter, so its page requests are not counted as visits", async () => {
-		// Through a variable, so the Worker's type-check does not follow the import
-		// into a module written for Node.
-		const telemetry = '../src/lib/server/telemetry';
-		const { isBot } = (await import(telemetry)) as { isBot(userAgent: string): boolean };
-
+	it("is a bot by the app's own filter, so its page requests are not counted as visits", () => {
 		expect(isBot(USER_AGENT)).toBe(true);
 	});
 

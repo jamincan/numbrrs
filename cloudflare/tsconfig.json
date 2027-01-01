@@ -7,7 +7,10 @@
 		"types": ["@cloudflare/workers-types"],
 		"strict": true,
 		"noUncheckedIndexedAccess": true,
+		"exactOptionalPropertyTypes": true,
 		"noEmit": true,
+		// Imports name their files in full, as in the app, so plain Node can run them too.
+		"allowImportingTsExtensions": true,
 		"skipLibCheck": true
 	},
 	"include": ["*.ts"]

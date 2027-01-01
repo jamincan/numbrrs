@@ -1,5 +1,5 @@
 # The uptime monitor — see cloudflare/uptime-worker.ts for what it checks and
-# why. Deploy with `pnpm run cf:deploy:uptime`; the README's Operations section
+# why. Deploy with `pnpm run cf:deploy:uptime`; docs/operations.md
 # has the one-time setup.
 #
 # A config of its own, apart from wrangler.toml, so that deploying this can

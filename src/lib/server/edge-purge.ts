@@ -1,10 +1,11 @@
 import { dev, version } from '$app/env';
-import { CLOUDFLARE_PURGE_TOKEN, CLOUDFLARE_ZONE_ID } from '$app/env/private';
+import { CLOUDFLARE_PURGE_TOKEN, CLOUDFLARE_ZONE_ID, FLY_APP_NAME } from '$app/env/private';
 import { eq, like } from 'drizzle-orm';
 import { PAGE_TAG } from '#lib/edge-cache.ts';
 import { reportError } from '#lib/server/alerts.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { syncState } from '#lib/server/db/schema.ts';
+import { PURGED_BUILD_PREFIX, purgedBuildKey } from '#lib/server/db/sync-keys.ts';
 
 /**
  * Taking pages out of the Cloudflare Worker's cache when what they show has
@@ -43,13 +44,6 @@ const MAX_TAGS_PER_REQUEST = 100;
 /** A purge request that hasn't answered in this long is treated as failed. */
 const REQUEST_TIMEOUT_MS = 10_000;
 
-/**
- * `sync_state` keys recording that a build's pages have been purged: one row,
- * `edge:purged:<version>`, replaced at each deploy. It is what keeps a restart
- * from purging again (see `purgeAfterDeploy`).
- */
-const BUILD_KEY_PREFIX = 'edge:purged:';
-
 /** Same for every failure, so a run of them is one alert with a count. */
 const ALERT_ROUTE = 'edge:purge';
 
@@ -60,9 +54,31 @@ let consecutiveFailures = 0;
 /** Set at boot when this build's pages have not been purged yet. */
 let buildPurgeDue = false;
 
-/** Whether purges can be sent at all. Both values are needed for a request. */
+/**
+ * The Fly app that serves numbrrs.app: `app` in fly.toml. Only it purges.
+ *
+ * The purge secrets are enough to empty the real site's cache from anywhere,
+ * and a server that holds them but syncs into a database of its own would do
+ * that over changes the real site never made: a local `node build` or e2e run
+ * with them exported in the shell, or a staging app given a copy. Fly sets
+ * `FLY_APP_NAME` on its machines, so only production can match.
+ */
+export const PRODUCTION_FLY_APP = 'numbrrs';
+
+/** Why purges cannot be sent, for the boot output; null when they can. */
+function purgeBlocker(): string | null {
+	if (FLY_APP_NAME !== PRODUCTION_FLY_APP) {
+		return `not running as the Fly app ${PRODUCTION_FLY_APP}: this server purges nothing`;
+	}
+	if (!(CLOUDFLARE_PURGE_TOKEN && CLOUDFLARE_ZONE_ID)) {
+		return 'CLOUDFLARE_PURGE_TOKEN or CLOUDFLARE_ZONE_ID is unset: pages stay at the edge for up to 12 hours after they change';
+	}
+	return null;
+}
+
+/** Whether purges can be sent at all: on production, with both values set. */
 export function purgeConfigured(): boolean {
-	return Boolean(CLOUDFLARE_PURGE_TOKEN && CLOUDFLARE_ZONE_ID);
+	return purgeBlocker() === null;
 }
 
 /**
@@ -85,28 +101,35 @@ export function queuePurge(tags: Iterable<string>): void {
  * can't start.
  *
  * Recorded in the database once Cloudflare has accepted it, so a crash or a
- * secret change that restarts the same build doesn't purge again. Queued like
- * any other purge, so it goes out `PURGE_DELAY_MS` after boot: by then the
- * previous build's machine has stopped taking requests, and can't put a page
- * of its own back after the purge.
+ * secret change that restarts the same build doesn't purge again.
+ *
+ * Sent twice. Once at boot, since every second the old pages stay is a second
+ * a visitor can be handed one; with one machine on a volume, the old build's
+ * machine has stopped before this one starts, so nothing can put one back.
+ * And again with the next batch, `PURGE_DELAY_MS` later, for a deploy that
+ * ever overlaps: a second machine still on the old build could store a page
+ * of its own after the first purge.
  */
 export function purgeAfterDeploy(): void {
 	if (dev) return;
-	if (!purgeConfigured()) {
+	const blocker = purgeBlocker();
+	if (blocker) {
 		// A supported state, not a fault, so a line in the boot output rather than
 		// an alert: it is where anyone wondering why the edge is stale would look.
-		console.log(
-			'[edge-purge] CLOUDFLARE_PURGE_TOKEN or CLOUDFLARE_ZONE_ID is unset: pages stay at the edge for up to 12 hours after they change'
-		);
+		console.log(`[edge-purge] ${blocker}`);
 		return;
 	}
 	const done = getDb()
 		.select({ key: syncState.key })
 		.from(syncState)
-		.where(eq(syncState.key, BUILD_KEY_PREFIX + version))
+		.where(eq(syncState.key, purgedBuildKey(version)))
 		.get();
 	if (done) return;
 	buildPurgeDue = true;
+	pending.add(PAGE_TAG);
+	// Takes the tag off `pending` before its first await, so the queue below
+	// starts a batch of its own.
+	void flushPurges();
 	queuePurge([PAGE_TAG]);
 }
 
@@ -235,10 +258,10 @@ function recordBuildPurged(): void {
 	try {
 		getDb().transaction((tx) => {
 			tx.delete(syncState)
-				.where(like(syncState.key, `${BUILD_KEY_PREFIX}%`))
+				.where(like(syncState.key, `${PURGED_BUILD_PREFIX}%`))
 				.run();
 			tx.insert(syncState)
-				.values({ key: BUILD_KEY_PREFIX + version, syncedAt: Date.now() })
+				.values({ key: purgedBuildKey(version), syncedAt: Date.now() })
 				.run();
 		});
 	} catch (err) {

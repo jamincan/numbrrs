@@ -36,6 +36,7 @@ compatibility_date = "2026-07-28"
 #   numbrrs.app/__data.json*  The home page's data request, which always has a
 #                             query string.
 #   numbrrs.app/privacy*      /privacy, /privacy?utm_…, and its data request.
+#   numbrrs.app/how-to-play*  The same for /how-to-play.
 #   numbrrs.app/game/*        Team pages and their data requests. Also the
 #                             legacy /game/<TEAM> redirect (no league segment,
 #                             kept for pre-PWHL bookmarks) — harmless, since
@@ -48,18 +49,34 @@ compatibility_date = "2026-07-28"
 #                             what it takes in beyond the pages is only
 #                             requests for things that don't exist.
 #
-# The trailing wildcards on /privacy* and /fr* also match longer names
-# (/privacy-policy, /french). Nothing is served at any of them, and the Worker
+# The trailing wildcards on /privacy*, /how-to-play* and /fr* also match longer
+# names (/privacy-policy, /french). Nothing is served at any of them, and the Worker
 # stores nothing but a 200 the origin marked shareable.
 #
 # Not expressible here: what a route does once the account is past its daily
 # request limit. That is set per route in the dashboard, and every deploy puts
 # it back to fail closed, so it has to be set to fail open again each time (the
-# README's Operations section has the path).
+# Operations section of docs/operations.md has the path).
+#
+# Every page under src/routes/[[lang=locale]] must be matched by a pattern here,
+# or its English copy is never cached; src/lib/edge-cache.test.ts checks.
 routes = [
 	{ pattern = "numbrrs.app/", zone_name = "numbrrs.app" },
 	{ pattern = "numbrrs.app/__data.json*", zone_name = "numbrrs.app" },
 	{ pattern = "numbrrs.app/privacy*", zone_name = "numbrrs.app" },
+	{ pattern = "numbrrs.app/how-to-play*", zone_name = "numbrrs.app" },
 	{ pattern = "numbrrs.app/game/*", zone_name = "numbrrs.app" },
 	{ pattern = "numbrrs.app/fr*", zone_name = "numbrrs.app" }
 ]
+
+# Exceptions and request logs, for a Worker whose failures are otherwise
+# silent: passThroughOnException sends a visitor to the origin when it throws,
+# so a bug here would show only as a falling hit rate. The Worker reports its
+# own exceptions to /admin (/api/edge-error); these logs are for the detail,
+# and for what ends it before it can report. A tenth of requests, since
+# this Worker can take 100,000 a day and the account's free log allowance
+# (500 MB a day, kept 7 days) is shared with the uptime Worker. Dashboard →
+# Workers & Pages → numbrrs-locale-cache → Observability.
+[observability]
+enabled = true
+head_sampling_rate = 0.1
