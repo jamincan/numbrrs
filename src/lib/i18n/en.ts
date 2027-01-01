@@ -73,7 +73,7 @@ export const en: Messages = {
 			'Type the start of a player’s first or last name to jump to them among the answers, then press Enter to answer. Typing the same letter again moves on to the next name that starts with it. When Learn shows you a new player, Enter moves on.',
 		medalsTitle: 'Medals',
 		medalsBody:
-			'Find every player at a quiz level without a single miss and you earn its medal: bronze for Easy, silver for Medium, gold for Hard. While a run is still perfect, the medal it would earn shows above the cards beside the level’s name. After a miss it greys out, and you can restart or carry on and finish the roster. Changing level partway through counts the run at the easier of the levels you used, and switching to or from Learn starts the game over.',
+			'Find every player at a quiz level without a single miss and you earn its medal: bronze for Easy, silver for Medium, gold for Hard. After a miss the medal is out of reach for that run: a Restart button appears above the cards, or you can carry on and finish the roster. Changing level partway through counts the run at the easier of the levels you used, and switching to or from Learn starts the game over.',
 		medalsWhere:
 			'Your best medal for a team shows on its tile on the home page and at the top of its page when you play it. Each league’s tab counts the teams you hold gold for.',
 		newTitle: 'Roster changes',

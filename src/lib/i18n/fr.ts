@@ -98,7 +98,7 @@ export const fr: Messages = {
 		keyboardBody:
 			'Tapez le début d’un prénom ou d’un nom de famille pour vous rendre à cette personne parmi les réponses, puis appuyez sur Entrée pour répondre. La même lettre tapée de nouveau passe au nom suivant qui commence par elle. Quand le mode Apprendre vous présente une nouvelle personne, Entrée passe à la suite.',
 		medalsTitle: 'Médailles',
-		medalsBody: `Trouvez tout l’alignement à un niveau de quiz sans une seule erreur et vous gagnez sa médaille${NBSP}: le bronze pour Facile, l’argent pour Moyen, l’or pour Difficile. Tant que la partie est sans faute, la médaille en jeu s’affiche au-dessus des cartes, à côté du nom du niveau. Après une erreur, elle devient grise${NBSP}: vous pouvez recommencer, ou continuer et terminer l’alignement. Changer de niveau en cours de partie fait compter celle-ci au plus facile des niveaux utilisés, et passer au niveau Apprendre ou le quitter recommence la partie.`,
+		medalsBody: `Trouvez tout l’alignement à un niveau de quiz sans une seule erreur et vous gagnez sa médaille${NBSP}: le bronze pour Facile, l’argent pour Moyen, l’or pour Difficile. Après une erreur, la médaille n’est plus à portée pour cette partie${NBSP}: un bouton Recommencer apparaît au-dessus des cartes, ou vous pouvez continuer et terminer l’alignement. Changer de niveau en cours de partie fait compter celle-ci au plus facile des niveaux utilisés, et passer au niveau Apprendre ou le quitter recommence la partie.`,
 		medalsWhere:
 			'Votre meilleure médaille pour une équipe figure sur sa tuile à la page d’accueil et en haut de sa page quand vous y jouez. L’onglet de chaque ligue compte les équipes pour lesquelles vous avez l’or.',
 		newTitle: 'Changements à l’alignement',

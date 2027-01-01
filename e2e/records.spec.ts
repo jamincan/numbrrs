@@ -613,30 +613,20 @@ test.describe('the level hint on a first visit', () => {
 });
 
 test.describe('playing for a medal', () => {
-	const stake = (page: Page) => page.locator('[data-stake]');
-
-	test('shows the medal at stake and the level while a run is perfect, and Restart after a miss', async ({
+	// Above the cards, the only thing about the medal is the way back to it
+	// after a miss. The level is set in one place, the menu.
+	test('shows nothing above the cards while a run is perfect, and Restart after a miss', async ({
 		page
 	}) => {
 		await page.goto(GAME_PATH);
 		await expect(drawnCard(page)).toBeVisible();
 		await chooseLevel(page, 'Medium');
 
-		await expect(stake(page)).toHaveText('Medium');
-		await expect(stake(page).locator('svg[data-medal="silver"]')).toBeVisible();
+		await expect(page.locator('svg[data-medal="silver"]:visible')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Restart' })).toHaveCount(0);
 
 		await answer(page, false);
-		await expect(stake(page)).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Restart' })).toBeVisible();
-	});
-
-	test('shows no stake in Learn, which has no medal', async ({ page }) => {
-		await page.goto(GAME_PATH);
-		await expect(drawnCard(page)).toBeVisible();
-		await chooseLevel(page, 'Learn');
-
-		await expect(stake(page)).toHaveCount(0);
 	});
 
 	test('a perfect run offers the next level’s medal', async ({ page }) => {

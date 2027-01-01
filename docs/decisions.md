@@ -286,3 +286,9 @@ come from the November 2026 audit, also worked through and removed
   would move them between levels; a larger draw card would mean unequal zones and reworking
   the fly-to-pile animation, which is a change to how the cards look and so the owner's call
   (above).
+
+- **Nothing above the cards names the medal a perfect run is playing for** (2027-01-01). A pill
+  with the medal and the level's name sat there while a run had no misses. On a phone it read as a
+  second way to set the level, and as something to press, when it was neither; the level is set
+  in one place, the menu. Screen readers still hear the stake from the progress bar, and after a
+  miss the Restart button, with the greyed medal, is what appears there.

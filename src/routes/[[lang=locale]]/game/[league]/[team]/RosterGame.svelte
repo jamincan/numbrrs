@@ -317,19 +317,10 @@
 					     start again. Carrying on still finishes the roster. Here, in a
 					     row that is always kept, so that its arrival moves nothing; the
 					     greyed medal says what was lost. -->
-					<!-- While a run is perfect: what it is playing for. Hidden from
-					     assistive technology, which hears the same from the progress
-					     bar, and the level from the menu's button. -->
-					{#if game.dealt && game.current && game.stake && game.perfect}
-						<span
-							data-stake
-							aria-hidden="true"
-							class="flex items-center gap-1 rounded-full border border-white/15 bg-gray-800 py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap text-gray-200 shadow"
-						>
-							<MedalIcon medal={game.stake} />
-							{i18n.m.game.levels[game.countsAs]}
-						</span>
-					{:else if game.dealt && game.current && game.stake}
+					<!-- Nothing here while a run is perfect: a pill naming the medal at
+					     stake read as a second way to set the level, and as something to
+					     press. See docs/decisions.md. -->
+					{#if game.dealt && game.current && game.stake && !game.perfect}
 						<button
 							onclick={playAgain}
 							class="flex items-center gap-1 rounded-full border border-white/25 bg-gray-800 py-1 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap text-white shadow hover:bg-gray-700"
