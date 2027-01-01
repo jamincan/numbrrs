@@ -32,7 +32,7 @@
 		"@cloudflare/workers-types": "^5.20261227.1",
 		"@eslint/compat": "^2.1.1",
 		"@eslint/js": "^10.0.1",
-		"@fontsource/barlow-condensed": "^5.3.1",
+		"@fontsource/barlow-condensed": "^6.0.1",
 		"@fontsource/inter": "^5.3.2",
 		"@playwright/test": "^1.66.1",
 		"@sveltejs/adapter-node": "^6.0.8",
