@@ -82,9 +82,9 @@ Lucide
   https://lucide.dev
   Licensed under the ISC License.
 
-  The "gauge" and "check" glyphs are inlined as SVG paths in
-  src/routes/[[lang=locale]]/game/[league]/[team]/DifficultyMenu.svelte rather
-  than pulled in as a dependency.
+  The "gauge", "check" and "x" glyphs are inlined as SVG paths in
+  src/routes/[[lang=locale]]/game/[league]/[team]/LevelMenu.svelte, and
+  "share" in CardTable.svelte beside it, rather than pulled in as a dependency.
 
 The GitHub mark inlined in src/routes/+layout.svelte is a trademark of GitHub,
 Inc., used to link to this project's repository.

@@ -90,8 +90,8 @@ average.
 > number. With the CDN in front, the origin only sees cache misses, so the arrival rate here is
 > not the arrival rate at the edge.
 
-Three secondary failure modes compound the CPU ceiling. Two are closed, and are listed for why the
-settings that closed them should stay:
+Four secondary failure modes compound the CPU ceiling. Two are closed and one cushioned, and are
+listed for why the settings that did it should stay:
 
 - **Cold start** — closed 2026-07-28 by `min_machines_running = 1`. With scale-to-zero, the first
   visitor from Reddit paid a container boot plus potentially the 8s `BLOCKING_TIMEOUT` roster
@@ -100,7 +100,13 @@ settings that closed them should stay:
 - **No concurrency limits** — closed 2026-07-28 by `[http_service.concurrency]` in `fly.toml`
   (`soft_limit = 20`, `hard_limit = 25`). Fly's defaults let many concurrent requests pile onto
   one 256MB box, which turns slow into OOM; degraded-but-up beats down. The limits are sized for
-  this machine, so revisit them with any `[[vm]]` change.
+  this machine, so revisit them with any `[[vm]]` change. They count requests in flight, not
+  connections (changed 2026-12-31): with Cloudflare in front holding connections open between
+  requests, a count of connections included idle ones, and requests are what use memory.
+- **Out of memory** — cushioned 2026-12-31 by `swap_size_mb = 512`, so a brief spike is slow rather
+  than a crash and restart. Memory was last looked at in the July load test (no OOM). `/api/status`
+  now reports `process.rssBytes` and `process.heapUsedBytes`: a resident set that sits near
+  256MB means the machine is living in swap and wants more memory, which swap only disguises.
 - **Cold roster cache** — narrowed, not closed. A visit to a team whose roster has passed its
   12-hour TTL triggers an upstream sync and can block up to 8s. The `inFlight` coalescing in
   `src/lib/server/leagues/index.ts` handles the thundering herd per team, and the hourly sweep
@@ -119,8 +125,10 @@ The difficulty is the cookie/locale interaction:
 
 - `src/hooks.server.ts` can 302 to `/fr/...` based on locale negotiation.
 - The `numbrrs_locale` and `numbrrs_league` cookies vary what is served.
-- A naive `Vary: Cookie` destroys the hit ratio entirely — and Cloudflare's free tier doesn't
-  honour `Vary: Cookie` at all, so a Cache Rule can't solve this on its own.
+- A naive `Vary: Cookie` destroys the hit ratio entirely, and when this was set up Cloudflare's
+  free tier did not honour it anyway. The December 2026 review notes that Cache Rules may now
+  offer something here. That is unverified, and moving the cache out of the Worker would be a
+  decision of its own.
 
 **In place since 2026-07-28.** `numbrrs.app` is proxied through Cloudflare (AAAA-only DNS, SSL/TLS
 mode Full (strict)), with a Worker handling the problem above: `wrangler.toml` +
@@ -136,6 +144,13 @@ Business tier's custom cache keys, and it means there is no hand-copied locale l
 of sync: a change to `negotiateLocale` is picked up the next time the Worker deploys. It only ever
 writes to the cache when the origin's own response says it is shareable (`public` + `s-maxage`), so
 the origin's `Cache-Control` decides what is cached and the Worker needs no list of its own.
+
+**Twelve hours, purged on change, since 2026-12-31.** Pages are kept for twelve hours, as long as
+a roster stays fresh. At the five minutes they started with, a page was almost never asked for
+twice in the same data centre before it expired. The Worker tags each page it stores, and the
+origin purges by tag through Cloudflare's API when a roster or team list changes, and once on the
+first boot of each build (`src/lib/server/edge-purge.ts`). The Worker stores a page only when the
+origin's label on it matches the copy it would file it as.
 
 Verified against the live site: a second request to a covered page returns `cf-cache-status: HIT`;
 the `/fr` equivalent caches independently with the correct content; and — the case that matters —
@@ -317,7 +332,7 @@ one setting that has to be re-checked.
    Two things in `fly.toml` go with it. A deploy applies the `[[vm]]` block again, so if one might
    happen while scaled up, change the size there instead and change it back afterwards. And the
    `[http_service.concurrency]` limits are sized for the small machine: raise them in the same
-   edit if the bigger one should take more simultaneous connections, and restore them with the
+   edit if the bigger one should take more simultaneous requests, and restore them with the
    size.
 
 > [!WARNING]

@@ -69,7 +69,7 @@ still shows its ID for the first command. Then
 The restored database has the schema it had when the snapshot was taken, and the
 server migrates it forward at boot to whatever its image expects. So when the
 reason for restoring is a migration that went wrong, roll the image back
-_first_ (the README's [Roll back](../README.md#roll-back)) and swap the volume
+_first_ ([Roll back](./operations.md#roll-back) in `operations.md`) and swap the volume
 second — otherwise the new machine applies the same migration to the restored
 copy.
 
@@ -108,7 +108,7 @@ Afterwards, either way:
   (`flyctl volumes destroy <old volume id> -a numbrrs`). An unattached volume
   named `data` is a trap: a machine created later can attach to it instead.
 - The new volume has a new ID and Fly's default snapshot retention. Update the
-  ID on this page and in the README's dashboard table, and set the retention
+  ID on this page and in the dashboard table in [`operations.md`](./operations.md#settings-that-live-only-in-dashboards), and set the retention
   again if it had been raised
   (`flyctl volumes update <volume id> --snapshot-retention <days> -a numbrrs`).
 
@@ -195,12 +195,12 @@ exit
 
 ```sh
 # back on your own computer
-flyctl ssh sftp get /tmp/numbrrs-copy.db <a folder outside OneDrive>/numbrrs-copy.db -a numbrrs
+flyctl ssh sftp get /tmp/numbrrs-copy.db <a folder outside this repository>/numbrrs-copy.db -a numbrrs
 flyctl ssh console -a numbrrs -C "rm /tmp/numbrrs-copy.db"
 ```
 
 The copy contains the analytics and error rows, which the privacy page says
 stay in the site's database and its backups, read by one person. So keep it out
-of this repository's folder, which syncs to OneDrive — `.gitignore` keeps `*.db`
-out of git, but does nothing about the sync — and delete it when the question
-that needed it is answered.
+of this repository's folder, where it is one `git add -f` from being
+published (`.gitignore` keeps `*.db` out of git only by default), and delete
+it when the question that needed it is answered.
