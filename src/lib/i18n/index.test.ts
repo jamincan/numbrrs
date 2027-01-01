@@ -5,7 +5,7 @@ import {
 	localizePath,
 	negotiateLocale,
 	parseAcceptLanguage
-} from './index';
+} from './index.ts';
 
 describe('isLocale', () => {
 	it('accepts supported locales', () => {

@@ -6,6 +6,7 @@
 	import type { GameState } from '#lib/game-state.svelte.ts';
 	import { getI18n } from '#lib/i18n/state.svelte.ts';
 	import type { Gender } from '#lib/i18n/index.ts';
+	import { levelFor, type LevelKey } from '#lib/game.ts';
 	import type { Score } from '#lib/records.ts';
 	import type { Team } from '#lib/types.ts';
 
@@ -17,7 +18,10 @@
 		gender,
 		layout,
 		onplayagain,
+		nextLevel = null,
 		ontrylevel,
+		onshare,
+		copied = false,
 		best = null,
 		summary = $bindable()
 	}: {
@@ -26,12 +30,17 @@
 		gender: Gender;
 		layout: DrawerLayout;
 		onplayagain: () => void;
-		/** Leave Learn for the first quiz level, from its end screen. */
-		ontrylevel: () => void;
-		/** The end-of-game summary, for the parent to move focus to. */
+		/** The level the end screen offers next, if any: see RosterGame. */
+		nextLevel?: LevelKey | null;
+		ontrylevel: (key: LevelKey) => void;
+		/** Share a finished quiz run. */
+		onshare: () => void;
+		/** A shared result has just gone to the clipboard. */
+		copied?: boolean;
 		/** The best finished run this season at the level this one counts as. */
 		best?: Score | null;
-		summary?: HTMLElement;
+		/** The end-of-game summary, for the parent to move focus to. */
+		summary?: HTMLElement | undefined;
 	} = $props();
 
 	const uid = $props.id();
@@ -71,6 +80,8 @@
 	const score = $derived(i18n.m.game.firstTry(game.firstTry, game.guessableCount));
 	// A level's medal is only talked about once the cards are dealt: the level is
 	// read from this browser's storage, which the server's markup knows nothing of.
+	// Worked out once per change, not once per progress segment that reads it.
+	const outcomes = $derived(game.outcomes);
 	const stake = $derived(game.dealt ? game.stake : null);
 	const earned = $derived(
 		stake && game.perfect ? i18n.m.game.medalEarned(i18n.m.game.medals[stake]) : null
@@ -134,7 +145,7 @@
 			const lapStarting =
 				game.phase === 'lap' &&
 				game.lastMove === 'guess' &&
-				game.outcomes.length === 0 &&
+				outcomes.length === 0 &&
 				game.missed.length === 0;
 			if (lapStarting) parts.push(i18n.m.game.lapStart);
 			parts.push(
@@ -209,17 +220,59 @@
 					role="group"
 					tabindex="-1"
 					aria-labelledby="{uid}-summary"
+					data-summary
 					class="@container flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-green-500/30 bg-green-500/5 p-2 text-center"
 				>
 					<h2 id="{uid}-summary" class="text-[min(1.5rem,12cqw)] font-bold text-green-400">
-						{i18n.m.game.congratulations}
+						<!-- Praise for a run that earned it; otherwise the plain fact, and
+						     the score under it says how it went. -->
+						{game.perfect ? i18n.m.game.congratulations : i18n.m.game.finished}
 					</h2>
 					<!-- The sentence that says so in full is in the announcement; a card
 					     slot on a phone has room for the heading and the score. No score
 					     to report when there was nothing to guess: the page doesn't
 					     start a game for a roster like that, but GameState allows one. -->
 					{#if game.guesses > 0}
-						<p class="text-xs text-gray-300 sm:text-sm">{score}</p>
+						<div class="relative flex items-center gap-1.5">
+							<p class="text-xs text-gray-300 sm:text-sm">{score}</p>
+							<!-- Only a run at a quiz level is worth sharing: Learn is
+							     practice, and a round about a few new players isn't the
+							     roster. An icon, because the box is as small as a card. -->
+							{#if game.countsAs !== 'learn' && !game.focus}
+								<button
+									onclick={onshare}
+									aria-label={i18n.m.game.share}
+									title={i18n.m.game.share}
+									class="rounded-md p-1 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+								>
+									<!-- Lucide "share" -->
+									<svg
+										xmlns="http://www.w3.org/2000/svg"
+										width="16"
+										height="16"
+										viewBox="0 0 24 24"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="2"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										aria-hidden="true"
+									>
+										<path d="M12 2v13" />
+										<path d="m16 6-4-4-4 4" />
+										<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+									</svg>
+								</button>
+								<!-- Out of the flow, so that neither its arrival nor its
+								     empty slot moves the score off centre. -->
+								<span
+									aria-live="polite"
+									class="absolute top-1/2 left-full ml-1 -translate-y-1/2 text-xs whitespace-nowrap text-green-400"
+								>
+									{copied ? i18n.m.game.copied : ''}
+								</span>
+							{/if}
+						</div>
 					{/if}
 					{#if stake && earned}
 						<p class="flex items-center gap-1.5 text-xs font-semibold text-white sm:text-sm">
@@ -233,14 +286,18 @@
 					>
 						{i18n.m.game.playAgain}
 					</button>
-					<!-- Learn earns no medal; what it earns is being ready for the first
-					     level that does. -->
-					{#if game.countsAs === 'learn'}
+					<!-- The way on: from Learn to the first level with a medal, and
+					     after a perfect run to the next medal not yet held. -->
+					{#if nextLevel}
+						{const medal = $derived(levelFor(nextLevel).medal)}
 						<button
-							onclick={ontrylevel}
-							class="rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold hover:bg-white/10"
+							onclick={() => ontrylevel(nextLevel)}
+							class="flex items-center gap-1.5 rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold hover:bg-white/10"
 						>
-							{i18n.m.game.tryLevel(i18n.m.game.levels.easy)}
+							{i18n.m.game.tryLevel(i18n.m.game.levels[nextLevel])}
+							{#if medal}
+								<Medal {medal} label={i18n.m.game.medals[medal]} />
+							{/if}
 						</button>
 					{/if}
 				</div>
@@ -306,7 +363,7 @@
 			class="flex h-1.5 w-full items-center gap-px"
 		>
 			{#each { length: game.guessableCount }, i}
-				{const outcome = $derived(game.outcomes[i])}
+				{const outcome = $derived(outcomes[i])}
 				<span
 					class="flex-1 rounded-full {outcome === undefined
 						? 'h-full bg-white/10'

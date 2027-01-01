@@ -9,7 +9,8 @@ import {
 	REVIEWS_PER_GROUP,
 	type LevelKey
 } from '#lib/game.ts';
-import { GameState, saveKey, type GameStorage } from '#lib/game-state.svelte.ts';
+import { GameState } from '#lib/game-state.svelte.ts';
+import { saveKey, type GameStorage } from '#lib/saved-game.ts';
 import type { Player } from '#lib/types.ts';
 
 // Vitest runs in Node, so vite-plugin-svelte compiles game-state.svelte.ts the
@@ -98,7 +99,6 @@ describe('before the first deal', () => {
 		expect(game.dealt).toBe(false);
 		expect(game.current).toBeNull();
 		expect(game.deck).toEqual([]);
-		expect(game.activeOptions).toEqual([]);
 		// Already right for the progress line.
 		expect(game.identified).toEqual([3]);
 		expect(game.rosterLength).toBe(3);
@@ -134,7 +134,6 @@ describe('a new game at a quiz level', () => {
 		expect(ids(roster)).toContain(card.player.id);
 		expect(card.optionIds).toHaveLength(5);
 		expect(card.optionIds).toContain(card.player.id);
-		expect(ids(game.activeOptions)).toEqual(card.optionIds);
 		expect(game.deck).toHaveLength(7);
 		expect(deckIds(game)).not.toContain(card.player.id);
 		expect(game.guesses).toBe(0);
@@ -160,6 +159,28 @@ describe('a new game at a quiz level', () => {
 });
 
 describe('guess', () => {
+	it('says what it came to: right or not, who it found, and whether the game is over', () => {
+		const game = newGame(players(3));
+		const first = current(game);
+		expect(game.guess(first.player.id)).toEqual({
+			correct: true,
+			found: first.player,
+			finished: false
+		});
+
+		expect(game.guess(wrongAnswer(game))).toEqual({ correct: false, found: null, finished: false });
+
+		let outcome = null;
+		let last = null;
+		while (game.current) {
+			last = game.current.player;
+			outcome = game.guess(last.id);
+		}
+		expect(outcome).toEqual({ correct: true, found: last, finished: true });
+		// Nothing up: nothing to answer, and over.
+		expect(game.guess(first.player.id)).toEqual({ correct: false, found: null, finished: true });
+	});
+
 	it('identifies the player on a right guess and turns their card onto the pile', () => {
 		const game = newGame(players(3));
 		const first = current(game);
@@ -436,6 +457,23 @@ describe('the score', () => {
 		expect(game.stake).toBe('bronze');
 	});
 
+	it('lists every numbered player by sweater number, with whether they were missed', () => {
+		const game = newGame([player(1, 34), player(2, 8), player(3, 91), player(4, null)], 'easy');
+		while (game.current) {
+			const card = current(game);
+			// Number 8 is missed once and then found.
+			if (card.player.sweaterNumber === 8 && !game.missed.includes(card.player.id)) {
+				game.guess(wrongAnswer(game));
+			} else game.guess(card.player.id);
+		}
+
+		expect(game.scorecard).toEqual([
+			{ sweaterNumber: 8, hit: false },
+			{ sweaterNumber: 34, hit: true },
+			{ sweaterNumber: 91, hit: true }
+		]);
+	});
+
 	it('does not count players without a number, who were never asked about', () => {
 		const game = newGame([player(1), player(2), player(3, null)], 'easy');
 
@@ -453,7 +491,6 @@ describe('the end of the deck', () => {
 		finish(game);
 
 		expect(game.current).toBeNull();
-		expect(game.activeOptions).toEqual([]);
 		expect(ascending(game.identified)).toEqual([1, 2, 3]);
 		expect(game.guesses).toBe(3);
 		expect(game.deck).toEqual([]);
@@ -510,7 +547,6 @@ describe('a roster where nobody has a number', () => {
 
 			game.reset();
 			expect(game.current).toBeNull();
-			expect(game.activeOptions).toEqual([]);
 		}
 	);
 });
@@ -526,7 +562,6 @@ describe('Learn', () => {
 		expect(game.closedBook).toBe(false);
 		expect(card.kind).toBe('intro');
 		expect(card.optionIds).toEqual([]);
-		expect(game.activeOptions).toEqual([]);
 		// The rest of the first batch is in the pile; everyone else waits.
 		expect(game.deck).toHaveLength(GROUP_SIZE - 1);
 		expect(game.deck.every((step) => step.kind === 'intro')).toBe(true);
@@ -648,6 +683,37 @@ describe('Learn', () => {
 			ascending(learned)
 		);
 		expect(new Set(game.identified).size).toBe(game.identified.length);
+	});
+
+	it('reports the player named by the answer that ends the introductions as found', () => {
+		// That answer starts the final lap, which sets who is identified back to
+		// the start: the outcome has to say who was found, not leave it to be read
+		// off the list. Learn also asks again about players it has already found,
+		// and the last card of the introductions can be one of those, which finds
+		// no one. So every answer is checked, and games are dealt until one ends
+		// on a player being found.
+		let endedOnNewPlayer = false;
+		for (let run = 0; run < 50 && !endedOnNewPlayer; run++) {
+			const game = learn(12);
+			let lastWasNew = false;
+			while (game.phase === 'learn') {
+				const card = current(game);
+				if (card.kind === 'intro') {
+					game.next();
+					continue;
+				}
+				const isNew = !game.identified.includes(card.player.id);
+				const outcome = game.guess(card.player.id);
+				expect(outcome.found?.id ?? null).toBe(isNew ? card.player.id : null);
+				lastWasNew = isNew;
+			}
+			// Only an answer ends the introductions, so the last one checked did.
+			expect(game.phase).toBe('lap');
+			expect(game.identified).toEqual([]);
+			endedOnNewPlayer = lastWasNew;
+		}
+
+		expect(endedOnNewPlayer).toBe(true);
 	});
 
 	it('ends with a final lap: everyone once more, the book shut, and that is the score', () => {
@@ -797,6 +863,38 @@ describe('Learn', () => {
 
 		finish(game);
 		expect(game.firstTry).toBe(1);
+	});
+});
+
+describe('wouldRestart', () => {
+	it('is false before the first guess, at every change', () => {
+		const game = newGame(players(6), 'easy');
+
+		expect(game.wouldRestart('learn')).toBe(false);
+		expect(game.wouldRestart('hard')).toBe(false);
+	});
+
+	it('is true mid-run only for a change to or from Learn', () => {
+		const quiz = newGame(players(6), 'medium');
+		quiz.guess(current(quiz).player.id);
+
+		expect(quiz.wouldRestart('learn')).toBe(true);
+		expect(quiz.wouldRestart('easy')).toBe(false);
+		expect(quiz.wouldRestart('hard')).toBe(false);
+		expect(quiz.wouldRestart('medium')).toBe(false);
+
+		const learn = newGame(players(6), 'learn');
+		advanceUntil(learn, () => learn.guesses > 0);
+
+		expect(learn.wouldRestart('easy')).toBe(true);
+		expect(learn.wouldRestart('learn')).toBe(false);
+	});
+
+	it('is false once the game is over, when there is no run left to lose', () => {
+		const game = newGame(players(4), 'easy');
+		finish(game);
+
+		expect(game.wouldRestart('learn')).toBe(false);
 	});
 });
 

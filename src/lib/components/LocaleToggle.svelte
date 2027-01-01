@@ -20,9 +20,13 @@
 	 * rendered anyway — fall back to the home page there.
 	 */
 	function localized(locale: Locale): string {
-		const params = { ...page.params };
+		// The route's params as they are, less any optional one that is absent,
+		// and with the language swapped.
+		const params: Record<string, string> = {};
+		for (const [key, value] of Object.entries(page.params)) {
+			if (value !== undefined && key !== 'lang') params[key] = value;
+		}
 		if (locale === 'fr') params.lang = 'fr';
-		else delete params.lang;
 		return resolveRoute(page.route.id ?? '/[[lang=locale]]', params);
 	}
 </script>

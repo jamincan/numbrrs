@@ -1,10 +1,10 @@
 import { getContext, setContext } from 'svelte';
 import { browser } from '$app/env';
 import { rememberCookie } from '#lib/cookies.ts';
-import { en } from './en';
-import { fr } from './fr';
-import { LOCALE_COOKIE, LOCALE_MAX_AGE, type Locale } from './index';
-import type { Messages } from './messages';
+import { en } from './en.ts';
+import { fr } from './fr.ts';
+import { LOCALE_COOKIE, LOCALE_MAX_AGE, type Locale } from './index.ts';
+import type { Messages } from './messages.ts';
 
 const CATALOGUES: Record<Locale, Messages> = { en, fr };
 
@@ -47,14 +47,6 @@ class I18n {
 	remember(locale: Locale) {
 		if (!browser) return;
 		rememberCookie(LOCALE_COOKIE, locale, LOCALE_MAX_AGE);
-	}
-
-	/** `0.85` to "85%" / "85 %" — French wants a narrow no-break space first. */
-	percent(ratio: number): string {
-		return new Intl.NumberFormat(this.locale, {
-			style: 'percent',
-			maximumFractionDigits: 0
-		}).format(ratio);
 	}
 }
 

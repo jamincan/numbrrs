@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
-const SCRIPT = fileURLToPath(new URL('../../scripts/contrast-check.mjs', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('../../scripts/contrast-check.ts', import.meta.url));
 
 /**
  * Runs the checker as the command it is, in a process of its own: it reads

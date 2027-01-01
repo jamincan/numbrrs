@@ -1,4 +1,8 @@
 <script lang="ts">
+	import type { LayoutProps } from './$types';
+	// The global stylesheet sits beside app.html, outside src/lib, where #lib
+	// can't reach it.
+	// eslint-disable-next-line no-restricted-imports
 	import '../app.css';
 	import { beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -11,7 +15,7 @@
 	import { createNavSlot } from '#lib/nav-slot.svelte.ts';
 	import { SITE_ORIGIN } from '#lib/site.ts';
 
-	let { children, data } = $props();
+	let { children, data }: LayoutProps = $props();
 
 	// Pages can claim a spot in the nav for their own controls (the game page's
 	// level menu) via the <NavSlot> component.
@@ -108,7 +112,7 @@
 	<meta property="og:locale" content={i18n.locale === 'fr' ? 'fr_CA' : 'en_CA'} />
 	<meta property="og:locale:alternate" content={i18n.locale === 'fr' ? 'en_CA' : 'fr_CA'} />
 	<!-- The card a shared link unfurls into. One image for every page and both
-	     languages (scripts/og-image.mjs draws it); only its description is
+	     languages (scripts/og-image.ts draws it); only its description is
 	     translated. Absolute, because the services that fetch it do not resolve
 	     a relative address, and on the canonical host whichever one served the
 	     page. The dimensions let a card be laid out before the image arrives. -->

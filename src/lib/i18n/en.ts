@@ -1,5 +1,5 @@
 import type { TrophyId } from '#lib/trophies.ts';
-import type { Messages } from './messages';
+import type { Messages } from './messages.ts';
 
 const TROPHY_NAMES: Record<TrophyId, string> = {
 	stanley: 'Stanley Cup',
@@ -68,11 +68,14 @@ export const en: Messages = {
 		missesTitle: 'Misses',
 		missesBody:
 			'A wrong answer shows you who does wear the number, and the number of the player you picked instead. The card comes back a few cards later, and the game goes on until every player is found. Two players sometimes share a number over a season; either one is a right answer.',
+		keyboardTitle: 'On a keyboard',
+		keyboardBody:
+			'Type the start of a player’s first or last name to jump to them among the answers, then press Enter to answer. Typing the same letter again moves on to the next name that starts with it. When Learn shows you a new player, Enter moves on.',
 		medalsTitle: 'Medals',
 		medalsBody:
-			'Find every player at a quiz level without a single miss and you earn its medal: bronze for Easy, silver for Medium, gold for Hard. The medal beside the count under the cards shows whether a perfect run is still on. After a miss you can restart, or carry on and finish the roster. Changing level partway through counts the run at the easier of the levels you used, and switching to or from Learn starts the game over.',
+			'Find every player at a quiz level without a single miss and you earn its medal: bronze for Easy, silver for Medium, gold for Hard. While a run is still perfect, the medal it would earn shows above the cards beside the level’s name. After a miss it greys out, and you can restart or carry on and finish the roster. Changing level partway through counts the run at the easier of the levels you used, and switching to or from Learn starts the game over.',
 		medalsWhere:
-			'Your best medal for a team shows on its tile on the home page and beside its name when you play it. Each league’s tab counts the teams you hold gold for.',
+			'Your best medal for a team shows on its tile on the home page and at the top of its page when you play it. Each league’s tab counts the teams you hold gold for.',
 		newTitle: 'Roster changes',
 		newBody:
 			'Rosters change through a season. When a team you have played to the end adds a player or changes a number, its tile on the home page says how many are new to you, and the team’s page offers a short round of Learn about just those. Your medal is not affected.',
@@ -93,7 +96,8 @@ export const en: Messages = {
 	card: {
 		prompt: 'Who wears this number?',
 		correct: 'Correct!',
-		wrong: 'Wrong'
+		wrong: 'Wrong',
+		newPlayer: () => 'New'
 	},
 
 	game: {
@@ -117,6 +121,7 @@ export const en: Messages = {
 			gold: 'gold medal'
 		},
 		congratulations: 'Congratulations!',
+		finished: 'Finished!',
 		allIdentified: () => 'You identified every player on this team!',
 		remaining: (count) => `${count} left`,
 		progress: 'Progress',
@@ -146,6 +151,12 @@ export const en: Messages = {
 		lapStart:
 			'Final lap: every player once more, and this time the roster keeps its numbers to itself.',
 		tryLevel: (level) => `Try ${level}`,
+		share: 'Share result',
+		copied: 'Copied',
+		confirmRestartTitle: (level) => `Start over at ${level}?`,
+		confirmRestartBody: 'You’ll lose this run’s progress.',
+		confirmRestartYes: 'Start over',
+		confirmRestartNo: 'Keep playing',
 		learnNew: (count) => `Learn ${count} new`,
 		hideRoster: 'hide roster',
 		showAll: 'show all',
@@ -191,7 +202,7 @@ export const en: Messages = {
 		],
 		hashTitle: 'The visitor code',
 		hashBody:
-			'To tell two visitors apart within a single day, your IP address and browser are hashed together with a random value. That random value is generated fresh each day and is never written to disk — so once the day is over, nothing can link the code back to you, and today’s code cannot be matched to tomorrow’s. Your IP address itself is never written to the site’s database. The one place the site writes an IP address down is its server log, which is kept only briefly: a refused or failed attempt to reach the site’s admin page is logged there with the address it came from.',
+			'To tell two visitors apart within a single day, your IP address and browser are hashed together with a random value. That random value is generated fresh each day and is never written to disk — so once the day is over, nothing can link the code back to you, and today’s code cannot be matched to tomorrow’s. Your IP address itself is never written to the site’s database. The one place the site writes an IP address down is its server log, which is kept only briefly: a refused or failed attempt to reach the site’s admin page, or a visit turned away for sending too many requests at once, is logged there with the address it came from.',
 		cookiesTitle: 'Cookies',
 		cookiesBody:
 			'None are used for analytics. Two cookies remember preferences — your language (numbrrs_locale) and the last league tab you opened (numbrrs_league) — for one year each. Your level setting is kept in your browser’s local storage (numbrrs_difficulty) and is never sent to the server. So are the medals and best scores you earn, and which players you have named correctly (numbrrs_records), which are not sent either. The same goes for a note that you have closed the hint about changing the level (numbrrs_level_hint). You can clear all of these in your browser at any time, and the How to play page has a button that erases your records. A game in progress is kept in the tab’s session storage (under keys beginning with numbrrs_game, one per team), is never sent to the server, and disappears when the tab is closed.',

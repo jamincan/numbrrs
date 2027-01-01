@@ -1,14 +1,12 @@
-import { browser } from '$app/env';
 import {
 	buildDeck,
 	cardOptions,
-	DEFAULT_LEVEL,
 	drawCard,
 	GROUP_SIZE,
-	isLevelKey,
 	learnOptions,
 	levelFor,
 	lowerLevel,
+	MAX_CONFUSIONS,
 	preIdentifiedIds,
 	QUIZ_AFTER_MAX,
 	QUIZ_AFTER_MIN,
@@ -18,32 +16,23 @@ import {
 	type Level,
 	type LevelKey,
 	type Medal,
+	type Phase,
 	type Step
 } from '#lib/game.ts';
+import { loadLevel, saveLevel } from '#lib/prefs.ts';
+import {
+	parseSavedGame,
+	rosterSignature,
+	saveKey,
+	SAVE_VERSION,
+	type GameStorage,
+	type SavedGame,
+	type SavedStep
+} from '#lib/saved-game.ts';
 import type { Player } from '#lib/types.ts';
-
-// Named for what it held before the levels had names: the number of answers on
-// a card. The key is kept so a returning visitor's setting carries over, and
-// because the privacy page names it.
-const LEVEL_STORAGE_KEY = 'numbrrs_difficulty';
-
-// Set once the hint that points out the level menu has been sent away, so
-// that it is not shown again. The privacy page names this key too.
-const LEVEL_HINT_KEY = 'numbrrs_level_hint';
-
-/** What the setting used to be stored as, and the level nearest each one. */
-const LEGACY_LEVELS: Partial<Record<string, LevelKey>> = {
-	'2': 'learn',
-	'4': 'easy',
-	'8': 'medium',
-	Infinity: 'hard'
-};
 
 /** Learn's final lap: the same three names to choose from, with the book shut. */
 const LAP_LEVEL: Level = { ...levelFor('learn'), closedBook: true };
-
-/** How many mix-ups are remembered; the oldest are dropped past this. */
-const MAX_CONFUSIONS = 60;
 
 // The quiz is a physical deck. A card is drawn from the pile and shows its
 // number; a guess flips it and sends it to the guessed pile, where it stays
@@ -61,319 +50,17 @@ export type ActiveCard = {
 	/** See `Step.again`. */
 	again: boolean;
 };
+/**
+ * What a guess came to, for the page to act on without inferring it from the
+ * game's lists: whether it was right, the player it identified (none for a
+ * miss, a player already found, or a right answer that doesn't count yet), and
+ * whether it was the last card.
+ */
+export type GuessOutcome = { correct: boolean; found: Player | null; finished: boolean };
+
 /** `picked` is whoever was wrongly chosen for the card, so their own number
  *  can be shown beside the right answer; null after a right guess. */
 export type ResolvedCard = { key: number; player: Player; correct: boolean; picked: Player | null };
-
-/**
- * Where a game of Learn has got to. `learn` is the roster being introduced, a
- * few players at a time, with the roster as an open book. `lap` is the final
- * lap: every player once more, with the book shut, which is what the score is
- * taken from. Null at the quiz levels, which are one closed-book run.
- */
-export type Phase = 'learn' | 'lap' | null;
-
-// Reading and writing are both wrapped because localStorage throws rather
-// than degrading when storage is unavailable — Safari private browsing, site
-// data blocked, iOS under storage pressure. The first write happens while the
-// game is being constructed, so an unguarded throw wouldn't just lose the
-// setting, it would take the whole game down with it. Someone who can't
-// persist a preference should still be able to play.
-//
-// Anything unexpected in storage (a hand-edited value) falls back to Learn.
-function savedLevel(): LevelKey {
-	if (!browser) return DEFAULT_LEVEL;
-	try {
-		const stored = localStorage.getItem(LEVEL_STORAGE_KEY);
-		if (isLevelKey(stored)) return stored;
-		return (stored !== null && LEGACY_LEVELS[stored]) || DEFAULT_LEVEL;
-	} catch {
-		return DEFAULT_LEVEL;
-	}
-}
-
-/**
- * Whether the hint about the level menu has been sent away in this browser.
- * Where storage can't be read it has not, as far as anyone can tell: the hint
- * is shown, and sending it away lasts for the page.
- */
-export function levelHintSeen(): boolean {
-	if (!browser) return false;
-	try {
-		return localStorage.getItem(LEVEL_HINT_KEY) !== null;
-	} catch {
-		return false;
-	}
-}
-
-export function markLevelHintSeen(): void {
-	if (!browser) return;
-	try {
-		localStorage.setItem(LEVEL_HINT_KEY, '1');
-	} catch {
-		// Then it is only gone for this page.
-	}
-}
-
-function saveLevel(value: LevelKey): void {
-	if (!browser) return;
-	try {
-		localStorage.setItem(LEVEL_STORAGE_KEY, value);
-	} catch {
-		// Nothing else reads this, so the setting simply stays in memory for
-		// the session rather than surviving a reload.
-	}
-}
-
-/** The part of the Web Storage API a saved game needs. `sessionStorage` in the
- *  browser; anything with these three methods in a test. */
-export type GameStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-
-/**
- * Where a game in progress is kept: the tab's session storage, so a refresh,
- * back/forward or the language toggle (a full page load) picks the game back
- * up, and closing the tab forgets it. Null on the server and wherever storage
- * is blocked — even reading the `sessionStorage` property throws there — and
- * the game then simply isn't kept.
- */
-export function sessionGameStorage(): GameStorage | null {
-	if (!browser) return null;
-	try {
-		return sessionStorage;
-	} catch {
-		return null;
-	}
-}
-
-const SAVE_KEY_PREFIX = 'numbrrs_game:';
-// Bumped whenever the saved shape changes: a game written by an older build is
-// dropped rather than read as something it isn't.
-const SAVE_VERSION = 3;
-
-/**
- * One entry per team. The id carries no locale, so /game/… and /fr/game/… share
- * a saved game — switching language keeps it.
- */
-export function saveKey(teamId: string): string {
-	return SAVE_KEY_PREFIX + teamId;
-}
-
-/** A card in the pile as it is stored: `i`ntroduction or `q`uestion, whose,
- *  and whether it is the question that follows a miss in the final lap. */
-type SavedStep = { k: 'i' | 'q'; id: number; a?: true };
-
-/** A game as it is written to storage: player ids only, in pile order. The
- *  guessed pile is left out on purpose — see `restore`. */
-type SavedGame = {
-	v: typeof SAVE_VERSION;
-	roster: string;
-	/** The level the card that's up was dealt at. */
-	level: LevelKey;
-	/** The level the run counts as: the easiest one used during it. */
-	countsAs: LevelKey;
-	phase: Phase;
-	/** Learn about part of the roster: the players it is for. See `GameState.focus`. */
-	focus: number[] | null;
-	identified: number[];
-	/** Players whose card has been answered wrongly at least once. */
-	missed: number[];
-	guesses: number;
-	deck: SavedStep[];
-	/** Learn: players not yet dealt into a batch. */
-	waiting: number[];
-	/** Learn: players whose introduction has been looked at. */
-	introduced: number[];
-	/** Pairs of players one of whom was picked for the other's card. */
-	confusions: [number, number][];
-	current: (SavedStep & { options: number[] }) | null;
-};
-
-/**
- * Who is on the roster and what they wear, as one comparable string. A saved
- * game only makes sense against the roster it was dealt from: after a trade or
- * a number change its piles would hold a player who has left, or miss one who
- * has arrived.
- */
-function rosterSignature(roster: readonly Player[]): string {
-	return roster
-		.map((p) => `${p.id}:${p.sweaterNumber ?? ''}`)
-		.sort()
-		.join(',');
-}
-
-function isId(value: unknown): value is number {
-	return typeof value === 'number' && Number.isSafeInteger(value);
-}
-
-function isIdList(value: unknown): value is number[] {
-	return Array.isArray(value) && value.every(isId);
-}
-
-const unique = (ids: readonly number[]) => new Set(ids).size === ids.length;
-
-function parseStep(value: unknown): SavedStep | null {
-	if (typeof value !== 'object' || value === null) return null;
-	const { k, id, a } = value as Record<string, unknown>;
-	if ((k !== 'i' && k !== 'q') || !isId(id)) return null;
-	if (a !== undefined && a !== true) return null;
-	return a ? { k, id, a } : { k, id };
-}
-
-/**
- * Storage is outside the app's control — an older build, another tab, a
- * hand-edited value, a roster that has since changed — so nothing read from it
- * is trusted. Returns the saved game only if it is one this roster could
- * actually have reached; a game restored from anything less could deal a card
- * for a player who isn't there, or never end.
- */
-function parseSavedGame(raw: string, roster: readonly Player[]): SavedGame | null {
-	let data: unknown;
-	try {
-		data = JSON.parse(raw);
-	} catch {
-		return null;
-	}
-	if (typeof data !== 'object' || data === null) return null;
-	const stored = data as Record<string, unknown>;
-	const { level, countsAs, phase, identified, missed, guesses, waiting, introduced } = stored;
-
-	const signature = rosterSignature(roster);
-	if (stored.v !== SAVE_VERSION || stored.roster !== signature) return null;
-	if (!isIdList(identified) || !isIdList(missed)) return null;
-	if (!isIdList(waiting) || !isIdList(introduced)) return null;
-	if (typeof guesses !== 'number' || !Number.isSafeInteger(guesses) || guesses < 0) return null;
-
-	// A run counts as the easiest level it used, so never as a harder one than
-	// the one in play — and Learn and the quiz levels are never mixed in a run.
-	if (!isLevelKey(level) || !isLevelKey(countsAs)) return null;
-	if (lowerLevel(countsAs, level) !== countsAs) return null;
-	const learning = !levelFor(level).closedBook;
-	if (levelFor(countsAs).closedBook === learning) return null;
-	// Learn is always in one of its two phases; a quiz level has none.
-	const lap = phase === 'lap';
-	if (learning ? phase !== 'learn' && !lap : phase !== null) return null;
-	const savedPhase: Phase = learning ? (lap ? 'lap' : 'learn') : null;
-
-	if (!Array.isArray(stored.deck)) return null;
-	const deck: SavedStep[] = [];
-	for (const item of stored.deck) {
-		const step = parseStep(item);
-		if (!step) return null;
-		deck.push(step);
-	}
-	// Far more cards than any game holds: a pile this long is not one the game
-	// built, and is not worth dealing.
-	if (deck.length > roster.length * 4 + 8) return null;
-
-	let current: SavedGame['current'] = null;
-	if (stored.current !== null) {
-		const step = parseStep(stored.current);
-		const options = (stored.current as Record<string, unknown> | undefined)?.options;
-		if (!step || !isIdList(options)) return null;
-		current = { ...step, options };
-	}
-
-	const preIdentified = preIdentifiedIds(roster);
-	const numbered = new Set(roster.filter((p) => p.sweaterNumber != null).map((p) => p.id));
-	const onRoster = new Set(roster.map((p) => p.id));
-	const cards = current ? [current, ...deck] : deck;
-
-	// A game about part of the roster is a round of Learn. Everyone it is not
-	// about counts as found, and as introduced, from its first card.
-	let focus: number[] | null = null;
-	if (stored.focus !== null) {
-		if (!learning || !isIdList(stored.focus) || stored.focus.length === 0) return null;
-		if (!unique(stored.focus) || !stored.focus.every((id) => numbered.has(id))) return null;
-		focus = stored.focus;
-	}
-	const outside = focus ? [...numbered].filter((id) => !focus.includes(id)) : [];
-	if (!outside.every((id) => identified.includes(id))) return null;
-	if (missed.some((id) => outside.includes(id))) return null;
-
-	// Players with no number are found from the start and never dealt; nobody
-	// is found twice; only a player with a number has a card, or can be missed.
-	if (!unique(identified) || !identified.every((id) => onRoster.has(id))) return null;
-	if (!preIdentified.every((id) => identified.includes(id))) return null;
-	if (!unique(missed) || !missed.every((id) => numbered.has(id))) return null;
-	if (!cards.every((card) => numbered.has(card.id))) return null;
-	if (!unique(waiting) || !unique(introduced)) return null;
-	const found = identified.length - preIdentified.length - outside.length;
-
-	if (current) {
-		const { options } = current;
-		if (!unique(options) || !options.every((id) => numbered.has(id))) return null;
-		// A question's own player is among its answers; an introduction has none.
-		if (current.k === 'q' ? !options.includes(current.id) : options.length > 0) return null;
-	} else if (deck.length > 0 || waiting.length > 0 || phase === 'learn') {
-		// No card up with cards still to come is not a state the game passes through.
-		return null;
-	}
-
-	const questions = cards.filter((card) => card.k === 'q').map((card) => card.id);
-	const unfound = [...numbered].filter((id) => !identified.includes(id));
-
-	if (phase === 'learn') {
-		// Every player with a number is in exactly one place: waiting for a batch,
-		// dealt but not yet looked at, or introduced.
-		const pending = cards.filter((card) => card.k === 'i').map((card) => card.id);
-		const placed = [...waiting, ...pending, ...introduced];
-		if (placed.length !== numbered.size || !unique(placed)) return null;
-		if (!placed.every((id) => numbered.has(id))) return null;
-		// Only someone introduced is asked about, offered as an answer, or
-		// learned; and everyone introduced but not yet learned has a question
-		// coming, or they never would be.
-		if (!questions.every((id) => introduced.includes(id))) return null;
-		if (!identified.every((id) => preIdentified.includes(id) || introduced.includes(id))) {
-			return null;
-		}
-		if (current && !current.options.every((id) => introduced.includes(id))) return null;
-		if (!introduced.every((id) => identified.includes(id) || questions.includes(id))) return null;
-		if (!outside.every((id) => introduced.includes(id))) return null;
-		// Misses are only scored in the final lap.
-		if (missed.length > 0 || cards.some((card) => card.a)) return null;
-	} else {
-		// One closed-book run, at a quiz level or as Learn's final lap: nothing
-		// but questions, one for each player still to be found and none for
-		// anyone who has been.
-		if (waiting.length > 0 || cards.some((card) => card.k === 'i')) return null;
-		if (!unique(questions)) return null;
-		if (questions.length !== unfound.length) return null;
-		if (!questions.every((id) => unfound.includes(id))) return null;
-		if (phase === null && cards.some((card) => card.a)) return null;
-		// Each right guess finds exactly one player and each player missed took
-		// at least one wrong one — so there can't be more of either than there
-		// were guesses to produce them.
-		if (guesses < found + missed.length) return null;
-	}
-
-	// Mix-ups only steer which wrong answers are offered, so one that makes no
-	// sense is left out rather than costing the game.
-	const confusions: [number, number][] = [];
-	if (Array.isArray(stored.confusions)) {
-		for (const pair of stored.confusions.slice(-MAX_CONFUSIONS)) {
-			if (isIdList(pair) && pair.length === 2 && pair.every((id) => numbered.has(id))) {
-				confusions.push([pair[0]!, pair[1]!]);
-			}
-		}
-	}
-
-	return {
-		v: SAVE_VERSION,
-		roster: signature,
-		level,
-		countsAs,
-		phase: savedPhase,
-		focus,
-		identified,
-		missed,
-		guesses,
-		deck,
-		waiting,
-		introduced,
-		confusions,
-		current
-	};
-}
 
 /**
  * The quiz's state and the moves that change it: dealing, guessing, and
@@ -397,7 +84,7 @@ export class GameState {
 	// a still-transitioning element from the previous game.
 	#nextKey = 0;
 
-	level = $state<LevelKey>(savedLevel());
+	level = $state<LevelKey>(loadLevel());
 	/**
 	 * The level this run counts as: the easiest one used since the first guess.
 	 * Turning the level down for one hard card and back up again doesn't earn
@@ -459,7 +146,7 @@ export class GameState {
 
 		// Stored from the first game, before anything is chosen, so storage always
 		// holds the level in play: the default on a first visit, and a current
-		// value in place of one savedLevel() had to translate or discard.
+		// value in place of one loadLevel() had to translate or discard.
 		saveLevel(this.level);
 
 		// Known without shuffling anything, so the progress line is already right
@@ -469,12 +156,6 @@ export class GameState {
 
 	#find(id: number): Player | undefined {
 		return this.#roster.find((p) => p.id === id);
-	}
-
-	// In the order the card chose — deriving this by filtering the roster would
-	// quietly re-impose roster order on a shuffled card.
-	get activeOptions(): Player[] {
-		return this.current ? this.current.optionIds.flatMap((id) => this.#find(id) ?? []) : [];
 	}
 
 	/** Whether the roster keeps its numbers to itself: at a quiz level, and in
@@ -522,6 +203,18 @@ export class GameState {
 			.map((id) => !this.missed.includes(id));
 	}
 
+	/** Each player the game asks about, by sweater number, and whether they
+	 *  were found without a miss: what a shared result lists. */
+	get scorecard(): { sweaterNumber: number; hit: boolean }[] {
+		return this.#scope()
+			.flatMap((p) =>
+				p.sweaterNumber === null
+					? []
+					: [{ sweaterNumber: p.sweaterNumber, hit: !this.missed.includes(p.id) }]
+			)
+			.sort((a, b) => a.sweaterNumber - b.sweaterNumber);
+	}
+
 	/** Everyone missed this run, in roster order. */
 	get missedPlayers(): Player[] {
 		return this.#roster.filter((p) => this.missed.includes(p.id));
@@ -559,7 +252,7 @@ export class GameState {
 			return learnOptions(introduced, player, LAP_LEVEL.choices, undefined, avoid, prefer);
 		}
 		const level = this.phase === 'lap' ? LAP_LEVEL : levelFor(this.level);
-		return cardOptions(this.#roster, this.identified, player, level, undefined, avoid, prefer);
+		return cardOptions(this.#roster, player, level, undefined, avoid, prefer);
 	}
 
 	/**
@@ -791,9 +484,9 @@ export class GameState {
 		this.#draw();
 	}
 
-	guess(playerId: number) {
+	guess(playerId: number): GuessOutcome {
 		const card = this.current;
-		if (!card || card.kind !== 'quiz') return;
+		if (!card || card.kind !== 'quiz') return { correct: false, found: null, finished: !card };
 		const guessed = this.#find(playerId);
 		const answer = card.player.sweaterNumber;
 		const question: Step<Player> = { kind: 'quiz', player: card.player };
@@ -803,6 +496,7 @@ export class GameState {
 		// card wasn't built from isn't a mistake.
 		const correct = guessed != null && answer != null && guessed.sweaterNumber === answer;
 		let deck = this.deck;
+		let identified: Player | null = null;
 
 		if (!correct) {
 			// Remembered, so each is offered when the other next comes up.
@@ -842,6 +536,7 @@ export class GameState {
 				deck = [...deck.filter((step) => !theirs(step)), { kind: 'quiz', player: found }];
 			} else if (!this.identified.includes(found.id)) {
 				this.identified = [...this.identified, found.id];
+				identified = found;
 				// Their own question is done wherever it sits in the pile.
 				deck = deck.filter((step) => !theirs(step));
 			}
@@ -866,8 +561,11 @@ export class GameState {
 		this.lastMove = 'guess';
 		this.moves += 1;
 		// Dealt last, knowing what the guess has just put on show, so the next
-		// card's options can try to leave those players out.
+		// card's options can try to leave those players out. Which may start
+		// Learn's final lap and set `identified` back to its start, which is why
+		// the outcome carries who was found rather than leaving it to be read off.
 		this.#draw();
+		return { correct, found: identified, finished: this.current === null };
 	}
 
 	/**
@@ -880,6 +578,16 @@ export class GameState {
 	 * different number of answers: its cards are dealt in batches and its
 	 * roster is an open book.
 	 */
+	/**
+	 * Whether `setLevel(key)` would throw away a run that has had a guess in
+	 * it: a change to or from Learn deals a new game (see below), and the page
+	 * asks before making one. A change between quiz levels never does.
+	 */
+	wouldRestart(key: LevelKey): boolean {
+		if (!this.current || this.guesses === 0) return false;
+		return levelFor(this.level).closedBook !== levelFor(key).closedBook;
+	}
+
 	setLevel(key: LevelKey) {
 		const from = levelFor(this.level);
 		const to = levelFor(key);

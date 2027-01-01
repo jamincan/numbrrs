@@ -16,7 +16,7 @@ import {
 	teamBest,
 	teamMedal,
 	type Records
-} from './records';
+} from './records.ts';
 
 const TEAM = 'nhl:TOR';
 const SEASON = 2026;

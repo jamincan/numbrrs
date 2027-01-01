@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Tip from './Tip.svelte';
 	import type { Medal } from '#lib/game.ts';
 
 	type Props = {
@@ -7,14 +8,15 @@
 		lost?: boolean;
 		/** Names it for assistive technology. Left out where the words beside it
 		 *  already say which medal it is, and it is decoration. */
-		label?: string;
-		/** What it was won for, shown beside it while the pointer is over it:
-		 *  for a medal somebody holds, as opposed to one that says what a level
-		 *  is worth. */
-		tip?: string;
+		label?: string | undefined;
+		/** What it was won for, shown beside it (see Tip.svelte): for a medal
+		 *  somebody holds, as opposed to one that says what a level is worth. */
+		tip?: string | undefined;
+		/** Lets a tap or the keyboard bring the tip up: see Tip.svelte. */
+		focusable?: boolean;
 	};
 
-	let { medal, lost = false, label, tip }: Props = $props();
+	let { medal, lost = false, label, tip, focusable = false }: Props = $props();
 
 	// Face and rim. Light enough to read on the dark page and on a team tile.
 	const METAL: Record<Medal, [string, string]> = {
@@ -47,25 +49,7 @@
 {/snippet}
 
 {#if tip}
-	<!-- A tooltip of the page's own rather than a `title`: that one takes a
-	     second to appear, can't be styled, and never shows for a keyboard. This
-	     shows while the pointer is over the medal, and also while whatever the
-	     medal is inside has keyboard focus, which on the home page is the team's
-	     tile.
-
-	     Hidden from assistive technology, which has the medal's own name, and
-	     set in its own small type whatever the text around the medal looks
-	     like. It wraps, so that near the edge of a screen it stays on it. -->
-	<span class="group/medal relative inline-flex">
-		{@render drawing()}
-		<span
-			aria-hidden="true"
-			data-medal-tip
-			class="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 hidden w-max max-w-52 -translate-x-1/2 rounded-md bg-gray-950 px-2.5 py-1.5 text-center font-sans text-xs leading-snug font-medium tracking-normal text-white normal-case shadow-lg ring-1 ring-white/20 group-hover/medal:block in-focus-visible:block"
-		>
-			{tip}
-		</span>
-	</span>
+	<Tip text={tip} kind="medal" {focusable}>{@render drawing()}</Tip>
 {:else}
 	{@render drawing()}
 {/if}

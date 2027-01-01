@@ -1,28 +1,17 @@
 import { test, expect, type Page } from '@playwright/test';
-import { SHORT_PLAYERS, SHORT_TEAM } from './seed';
+import { SHORT_PLAYERS, SHORT_TEAM } from './seed.ts';
+import {
+	NUMBER_PATTERN,
+	drawnCard,
+	drawnNumber,
+	fullName,
+	gamePath,
+	progressSays,
+	endSummary,
+	expectEndHeading
+} from './helpers.ts';
 
-const NUMBER_PATTERN = /^#\d+$/;
-const GAME_PATH = `/game/${SHORT_TEAM.league}/${SHORT_TEAM.code}`;
-
-/** The progress bar, when what it says starts with this: the count of players
- *  left, which is said and not shown. */
-const progressSays = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext^="${text}"]`);
-
-/** The front of the card in the draw pile — the first of the two card slots.
- *  Once it is on screen the page has hydrated: the server's markup holds an
- *  undealt deck, and the first card is only turned up by the browser. */
-function drawnCard(page: Page) {
-	return page.locator('.card-slot').first().getByText(NUMBER_PATTERN).first();
-}
-
-async function drawnNumber(page: Page): Promise<number> {
-	return Number((await drawnCard(page).innerText()).slice(1));
-}
-
-function fullName(player: { firstName: string; lastName: string }): string {
-	return `${player.firstName} ${player.lastName}`;
-}
+const GAME_PATH = gamePath(SHORT_TEAM);
 
 function numberOf(name: string): number {
 	const player = SHORT_PLAYERS.find((p) => fullName(p) === name);
@@ -132,9 +121,10 @@ for (const layout of [
 		expect(guesses).toBe(7);
 
 		// Five of the six were found on the first try.
-		const summary = page.getByRole('group', { name: 'Congratulations!' });
+		const summary = endSummary(page);
 		await expect(summary).toBeFocused();
 		await expect(summary).toContainText('First try: 5 / 6');
+		await expectEndHeading(page, false);
 		await expect(status).toHaveText(
 			`${lastRight} You identified every player on this team! First try: 5 / 6`
 		);
@@ -144,6 +134,9 @@ for (const layout of [
 		await expect(review).toHaveCount(1);
 		await expect(review).toContainText(String(numberOf(missed)));
 
+		// Share sits beside the score, ahead of Play Again.
+		await page.keyboard.press('Tab');
+		await expect(page.getByRole('button', { name: 'Share result' })).toBeFocused();
 		await page.keyboard.press('Tab');
 		await expect(playAgain).toBeFocused();
 		await page.keyboard.press('Enter');
@@ -208,9 +201,10 @@ test('two players on one number are each a right answer for it', async ({ page }
 		await page.getByRole('button', { name: pick, exact: true }).click();
 		await expect(status).toContainText(`Correct — #${sweaterNumber} is ${pick}.`);
 	}
-	const summary = page.getByRole('group', { name: 'Congratulations!' });
+	const summary = endSummary(page);
 	await expect(summary).toContainText('First try: 6 / 6');
 	await expect(summary).toContainText('Perfect run: gold medal');
+	await expectEndHeading(page, true);
 });
 
 test.describe('a game in progress, kept for the tab', () => {
@@ -304,7 +298,7 @@ test.describe('a game in progress, kept for the tab', () => {
 
 		await page.reload();
 
-		const summary = page.getByRole('group', { name: 'Congratulations!' });
+		const summary = endSummary(page);
 		await expect(summary).toBeVisible();
 		await expect(summary).toContainText('First try: 6 / 6');
 		await expect(page.getByRole('status')).toBeEmpty();
@@ -377,10 +371,12 @@ test('a guess is announced in French', async ({ page }) => {
 	await expect(drawnCard(page)).toBeVisible();
 
 	const { sweaterNumber, right } = await choices(page);
-	await page.getByRole('button', { name: right[0], exact: true }).click();
+	const [answer] = right;
+	if (answer === undefined) throw new Error('No right answer among the choices');
+	await page.getByRole('button', { name: answer, exact: true }).click();
 
 	await expect(page.getByRole('status')).toContainText(
-		`Exact — le numéro ${sweaterNumber}, c’est ${right[0]}.`
+		`Exact — le numéro ${sweaterNumber}, c’est ${answer}.`
 	);
 	await expect(page.getByRole('group', { name: 'Choix de réponse' })).toBeFocused();
 });

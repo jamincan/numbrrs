@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LEAGUE, LEAGUE_IDS, resolveLeague } from './leagues';
+import { DEFAULT_LEAGUE, LEAGUE_IDS, resolveLeague } from './leagues.ts';
 
 describe('resolveLeague', () => {
 	it('takes the league the URL names over the one the cookie remembers', () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { PageProps } from './$types';
 	import type { Snippet } from 'svelte';
 	import { invalidate } from '$app/navigation';
 	import { isPlayable } from '#lib/game.ts';
@@ -10,7 +11,7 @@
 
 	const i18n = getI18n();
 
-	const { data } = $props();
+	const { data }: PageProps = $props();
 	const { team } = $derived(data);
 
 	const colors = $derived(getTeamColors(team.league, team.abbreviation));

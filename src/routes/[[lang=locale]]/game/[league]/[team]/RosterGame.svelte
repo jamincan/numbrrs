@@ -1,24 +1,25 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
+	import { page } from '$app/state';
 	import MedalIcon from '#lib/components/Medal.svelte';
 	import NavSlot from '#lib/components/NavSlot.svelte';
 	import LevelMenu from './LevelMenu.svelte';
 	import GameHeader from './GameHeader.svelte';
 	import Rafters from './Rafters.svelte';
 	import CardTable from './CardTable.svelte';
+	import ConfirmDialog from './ConfirmDialog.svelte';
 	import RosterDrawer from './RosterDrawer.svelte';
 	import type { Player, Team } from '#lib/types.ts';
 	import { DrawerLayout } from '#lib/drawer-layout.svelte.ts';
 	import { levelForMedal, LEVELS, type LevelKey } from '#lib/game.ts';
-	import {
-		GameState,
-		levelHintSeen,
-		markLevelHintSeen,
-		sessionGameStorage
-	} from '#lib/game-state.svelte.ts';
+	import { GameState } from '#lib/game-state.svelte.ts';
 	import { getI18n } from '#lib/i18n/state.svelte.ts';
+	import { levelHintSeen, markLevelHintSeen } from '#lib/prefs.ts';
 	import { RecordBook } from '#lib/records.svelte.ts';
+	import { sessionGameStorage } from '#lib/saved-game.ts';
 	import { leagueGender } from '#lib/leagues.ts';
+	import { shareText } from '#lib/share.ts';
+	import { SITE_ORIGIN } from '#lib/site.ts';
 	import { getTeamColors } from '#lib/team-colors.ts';
 	import { teamName } from '#lib/team-names.ts';
 
@@ -86,9 +87,10 @@
 	// it. So both show an undealt deck, and the game in progress (or a fresh
 	// shuffle) arrives once the component has mounted.
 	onMount(() => {
-		records.load();
+		const stopFollowingRecords = records.load();
 		hintSeen = levelHintSeen();
 		if (!game.restore(storage, teamId)) game.reset();
+		return stopFollowingRecords;
 	});
 
 	// A guess removes the button that made it, the last guess removes the whole
@@ -111,20 +113,16 @@
 	}
 
 	function guess(playerId: number) {
-		const foundBefore = game.identified.length;
-		game.guess(playerId);
+		const { found, finished } = game.guess(playerId);
 		game.save(storage, teamId);
 
-		// A right answer adds the player it found to the end of the list. That
-		// player and number are now ones this visitor has named correctly.
-		const foundId = game.identified.length > foundBefore ? game.identified.at(-1) : undefined;
-		const found = roster.find((p) => p.id === foundId);
+		// That player and number are now ones this visitor has named correctly.
 		if (found?.sweaterNumber != null) records.learned(teamId, found.id, found.sweaterNumber);
 		// The last card: the run goes on record. Only here, as it ends, and not
 		// when a finished game is restored after a reload, or it would count twice.
 		// A round about a few new players is not a run at the roster, and is left
 		// out: two out of two would otherwise stand as the best score at Learn.
-		if (!game.current && !game.focus) {
+		if (finished && !game.focus) {
 			records.runFinished(teamId, {
 				level: game.countsAs,
 				found: game.firstTry,
@@ -151,13 +149,62 @@
 		void refocus();
 	}
 
-	// From Learn's end screen to the first level with a medal. The level alone
-	// would only be remembered for next time, the game being over; this deals it.
-	function tryEasy() {
-		game.setLevel('easy');
+	// What the end screen offers to play next. After Learn, the first level
+	// with a medal. After a perfect quiz run, the next level whose medal this
+	// team is still missing this season, counting the one just won: nothing to
+	// offer after a miss, where playing again is the way to the medal, or once
+	// gold is held.
+	const nextLevel = $derived.by((): LevelKey | null => {
+		if (!over || game.focus) return null;
+		if (game.countsAs === 'learn') return 'easy';
+		if (!game.perfect || !records.loaded) return null;
+		const position = (key: LevelKey) => LEVELS.findIndex((level) => level.key === key);
+		const held = records.medal(teamId);
+		const from = Math.max(position(game.countsAs), held ? position(levelForMedal(held).key) : -1);
+		return LEVELS.slice(from + 1).find((level) => level.medal)?.key ?? null;
+	});
+
+	// The level alone would only be remembered for next time, the game being
+	// over; this deals it.
+	function tryLevel(key: LevelKey) {
+		game.setLevel(key);
 		game.reset();
 		game.save(storage, teamId);
 		void refocus();
+	}
+
+	// A finished quiz run, as text for a chat. On a phone, the system's share
+	// sheet; elsewhere the clipboard, which is what a desktop's share sheet
+	// would only get in the way of. A share sheet sent away is not a failure.
+	let copied = $state(false);
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+	async function share() {
+		const stake = game.stake;
+		const text = shareText({
+			team: name,
+			level: i18n.m.game.levels[game.countsAs],
+			medal: stake && game.perfect ? stake : null,
+			found: game.firstTry,
+			total: game.guessableCount,
+			scorecard: game.scorecard,
+			url: SITE_ORIGIN + page.url.pathname
+		});
+		if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+			try {
+				await navigator.share({ text });
+				return;
+			} catch (err) {
+				if (err instanceof DOMException && err.name === 'AbortError') return;
+			}
+		}
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			return;
+		}
+		copied = true;
+		clearTimeout(copiedTimer);
+		copiedTimer = setTimeout(() => (copied = false), 2500);
 	}
 
 	// Saving a game with no guesses in it clears the finished one.
@@ -171,11 +218,24 @@
 	// change between Learn and a quiz level deals a new game, and saving that
 	// clears the old one. Focus is only moved when it does: otherwise it is back
 	// on the menu's button, where the menu put it.
-	function setLevel(value: LevelKey) {
+	function applyLevel(value: LevelKey) {
 		const before = game.current?.key;
 		game.setLevel(value);
 		game.save(storage, teamId);
 		if (game.guesses === 0 && game.current?.key !== before) void refocus();
+	}
+
+	// A change that would deal a new game over a run with guesses in it is
+	// asked about first. Every other change happens at once.
+	let pendingLevel = $state<LevelKey | null>(null);
+	function setLevel(value: LevelKey) {
+		if (game.wouldRestart(value)) pendingLevel = value;
+		else applyLevel(value);
+	}
+	function confirmLevel() {
+		const value = pendingLevel;
+		pendingLevel = null;
+		if (value) applyLevel(value);
 	}
 </script>
 
@@ -257,10 +317,22 @@
 					     start again. Carrying on still finishes the roster. Here, in a
 					     row that is always kept, so that its arrival moves nothing; the
 					     greyed medal says what was lost. -->
-					{#if game.dealt && game.current && game.stake && !game.perfect}
+					<!-- While a run is perfect: what it is playing for. Hidden from
+					     assistive technology, which hears the same from the progress
+					     bar, and the level from the menu's button. -->
+					{#if game.dealt && game.current && game.stake && game.perfect}
+						<span
+							data-stake
+							aria-hidden="true"
+							class="flex items-center gap-1 rounded-full border border-white/15 bg-gray-800 py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap text-gray-200 shadow"
+						>
+							<MedalIcon medal={game.stake} />
+							{i18n.m.game.levels[game.countsAs]}
+						</span>
+					{:else if game.dealt && game.current && game.stake}
 						<button
 							onclick={playAgain}
-							class="flex items-center gap-1 rounded-full border border-white/25 bg-gray-800 py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap text-white shadow hover:bg-gray-700"
+							class="flex items-center gap-1 rounded-full border border-white/25 bg-gray-800 py-1 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap text-white shadow hover:bg-gray-700"
 						>
 							<MedalIcon medal={game.stake} lost />
 							{i18n.m.game.restart}
@@ -269,7 +341,7 @@
 					{#if game.dealt && fresh.length > 0 && !game.focus}
 						<button
 							onclick={learnNew}
-							class="rounded-full border border-white/25 bg-gray-800 px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap text-white shadow hover:bg-gray-700"
+							class="rounded-full border border-white/25 bg-gray-800 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-white shadow hover:bg-gray-700"
 						>
 							{i18n.m.game.learnNew(fresh.length, gender)}
 						</button>
@@ -298,7 +370,10 @@
 				{gender}
 				{layout}
 				onplayagain={playAgain}
-				ontrylevel={tryEasy}
+				{nextLevel}
+				ontrylevel={tryLevel}
+				onshare={share}
+				{copied}
 				{best}
 				bind:summary
 			/>
@@ -316,3 +391,16 @@
 		/>
 	</main>
 </div>
+
+{#if pendingLevel}
+	{const level = $derived(i18n.m.game.levels[pendingLevel])}
+	<ConfirmDialog
+		open
+		title={i18n.m.game.confirmRestartTitle(level)}
+		body={i18n.m.game.confirmRestartBody}
+		confirmLabel={i18n.m.game.confirmRestartYes}
+		cancelLabel={i18n.m.game.confirmRestartNo}
+		onconfirm={confirmLevel}
+		oncancel={() => (pendingLevel = null)}
+	/>
+{/if}

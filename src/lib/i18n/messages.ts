@@ -1,6 +1,6 @@
 import type { LevelKey, Medal } from '#lib/game.ts';
 import type { TrophyId } from '#lib/trophies.ts';
-import type { Gender } from './index';
+import type { Gender } from './index.ts';
 
 /** Position codes the app has names for; anything else falls back to the code. */
 export type PositionCode = 'C' | 'L' | 'R' | 'F' | 'D' | 'G';
@@ -76,6 +76,9 @@ export interface Messages {
 		quizBody: string;
 		missesTitle: string;
 		missesBody: string;
+		/** The keys the answers take: see #lib/type-ahead. */
+		keyboardTitle: string;
+		keyboardBody: string;
 		medalsTitle: string;
 		medalsBody: string;
 		/** Where medals show up once earned. */
@@ -101,6 +104,9 @@ export interface Messages {
 		prompt: string;
 		correct: string;
 		wrong: string;
+		/** On a player Learn is introducing, where a verdict would be: the
+		 *  adjective, agreeing with the league's word for its players. */
+		newPlayer: (gender: Gender) => string;
 	};
 
 	game: {
@@ -126,14 +132,17 @@ export interface Messages {
 		levelChoices: (count: number | null) => string;
 		/** A medal by name, lower case: it is always read as part of a phrase. */
 		medals: Record<Medal, string>;
+		/** The end screen's heading after a run without a miss, */
 		congratulations: string;
+		/** and after any other: a plain fact, the score under it saying how it went. */
+		finished: string;
 		allIdentified: (gender: Gender) => string;
 		/** How many players are still to be found, under the cards. */
 		remaining: (count: number) => string;
 		/** Accessible name for the bar that shows the same thing. */
 		progress: string;
-		/** Accessible name for the medal beside the count while no card has been
-		 *  missed; `medal` arrives from `medals`. */
+		/** Said with the progress bar while no card has been missed; `medal`
+		 *  arrives from `medals`. */
 		medalInReach: (medal: string) => string;
 		/** The same, once one has. */
 		medalLost: string;
@@ -183,9 +192,19 @@ export interface Messages {
 		finalLap: (count: number) => string;
 		/** Spoken as the final lap begins. */
 		lapStart: string;
-		/** On the end screen of Learn: go on to a quiz level; `level` arrives
-		 *  from `levels`. */
+		/** On the end screen: go on to the next level worth playing; `level`
+		 *  arrives from `levels`. */
 		tryLevel: (level: string) => string;
+		/** The end screen's share button, which has only an icon to show. */
+		share: string;
+		/** Said, and shown beside the button, once a result is on the clipboard. */
+		copied: string;
+		/** Asked before a change of level that would deal a new game over a run
+		 *  in progress; `level` arrives from `levels`. */
+		confirmRestartTitle: (level: string) => string;
+		confirmRestartBody: string;
+		confirmRestartYes: string;
+		confirmRestartNo: string;
 		/** Beside the team's name when its roster has players new to the visitor:
 		 *  starts a round of Learn about just those. */
 		learnNew: (count: number, gender: Gender) => string;

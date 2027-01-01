@@ -2,7 +2,6 @@ import { isLeagueId, type LeagueId } from '#lib/leagues.ts';
 
 export type TeamColors = {
 	primary: string;
-	secondary: string;
 	lightGradient: [string, string];
 	darkGradient: [string, string];
 };
@@ -14,198 +13,165 @@ export type TeamColors = {
 //   shade, with the big white number on top.
 // - darkGradient: card BACK + team tile backgrounds — muted deep brand tint
 //   into near-black.
-// - secondary: true brand secondary; currently unused by the UI.
 const NHL_TEAM_COLORS: Record<string, TeamColors> = {
 	ANA: {
 		primary: '#F47A38',
-		secondary: '#B9975B',
 		lightGradient: ['#F47A38', '#2a1206'],
 		darkGradient: ['#42200c', '#0d0d0d']
 	},
 	BOS: {
 		primary: '#FFB81C',
-		secondary: '#000000',
 		lightGradient: ['#FFB81C', '#241800'],
 		darkGradient: ['#3d2c00', '#0d0d0d']
 	},
 	BUF: {
 		primary: '#4283E0',
-		secondary: '#FCB514',
 		lightGradient: ['#1C5CC9', '#001233'],
 		darkGradient: ['#122b5c', '#060c1a']
 	},
 	CAR: {
 		primary: '#CC0000',
-		secondary: '#000000',
 		lightGradient: ['#CC0000', '#1c0000'],
 		darkGradient: ['#4d0000', '#0d0d0d']
 	},
 	CBJ: {
 		primary: '#5C88D6',
-		secondary: '#CE1126',
 		lightGradient: ['#2C5AA6', '#001030'],
 		darkGradient: ['#0e2247', '#070b14']
 	},
 	CGY: {
 		primary: '#D2001C',
-		secondary: '#FAAF19',
 		lightGradient: ['#D2001C', '#2b0005'],
 		darkGradient: ['#480810', '#0d0d0d']
 	},
 	CHI: {
 		primary: '#CF0A2C',
-		secondary: '#000000',
 		lightGradient: ['#CF0A2C', '#26030a'],
 		darkGradient: ['#460612', '#0d0d0d']
 	},
 	COL: {
 		primary: '#A34A66',
-		secondary: '#236192',
 		lightGradient: ['#7E2D48', '#140409'],
 		darkGradient: ['#3a121f', '#0d0d0d']
 	},
 	DAL: {
 		primary: '#009E60',
-		secondary: '#8F8F8C',
 		lightGradient: ['#007A4C', '#00170e'],
 		darkGradient: ['#003523', '#0a0f0c']
 	},
 	DET: {
 		primary: '#CE1126',
-		secondary: '#FFFFFF',
 		lightGradient: ['#CE1126', '#20050a'],
 		darkGradient: ['#4a0810', '#0d0d0d']
 	},
 	EDM: {
 		primary: '#FF4C00',
-		secondary: '#041E42',
 		lightGradient: ['#FF4C00', '#041E42'],
 		darkGradient: ['#122b4e', '#070b14']
 	},
 	FLA: {
 		// A shade over the brand red, which falls just short on the navy back.
 		primary: '#CF1130',
-		secondary: '#B9975B',
 		lightGradient: ['#C8102E', '#041E42'],
 		darkGradient: ['#122444', '#070b14']
 	},
 	LAK: {
 		primary: '#A2AAAD',
-		secondary: '#000000',
 		lightGradient: ['#5E6A70', '#0e1112'],
 		darkGradient: ['#22282b', '#0c0d0e']
 	},
 	MIN: {
 		primary: '#2FA377',
-		secondary: '#A6192E',
 		lightGradient: ['#166B4C', '#04130d'],
 		darkGradient: ['#0f3d2b', '#0a0f0c']
 	},
 	MTL: {
 		primary: '#C8313E',
-		secondary: '#192168',
 		lightGradient: ['#AF1E2D', '#10143f'],
 		darkGradient: ['#151b52', '#080a1c']
 	},
 	NJD: {
 		primary: '#CE1126',
-		secondary: '#000000',
 		lightGradient: ['#CE1126', '#1a0308'],
 		darkGradient: ['#420810', '#0d0d0d']
 	},
 	NSH: {
 		primary: '#FFB81C',
-		secondary: '#041E42',
 		lightGradient: ['#FFB81C', '#041E42'],
 		darkGradient: ['#122b4e', '#070b14']
 	},
 	NYI: {
 		primary: '#1E7FD2',
-		secondary: '#F47D30',
 		lightGradient: ['#0060B6', '#001633'],
 		darkGradient: ['#0e2f52', '#070d16']
 	},
 	NYR: {
 		primary: '#3A6BD9',
-		secondary: '#CE1126',
 		lightGradient: ['#1E4FC2', '#050e33'],
 		darkGradient: ['#12245c', '#080a18']
 	},
 	OTT: {
 		primary: '#C52032',
-		secondary: '#B79257',
 		lightGradient: ['#C52032', '#1d0306'],
 		darkGradient: ['#440a12', '#0d0d0d']
 	},
 	PHI: {
 		primary: '#F74902',
-		secondary: '#000000',
 		lightGradient: ['#F74902', '#200a00'],
 		darkGradient: ['#4b1800', '#0d0d0d']
 	},
 	PIT: {
 		primary: '#FCB514',
-		secondary: '#000000',
 		lightGradient: ['#FCB514', '#231700'],
 		darkGradient: ['#3a2a00', '#0d0d0d']
 	},
 	SJS: {
 		primary: '#00A4B0',
-		secondary: '#EA7200',
 		lightGradient: ['#007D87', '#001416'],
 		darkGradient: ['#00343a', '#0a0e0f']
 	},
 	SEA: {
 		primary: '#99D9D9',
-		secondary: '#001628',
 		lightGradient: ['#2C6E86', '#00121f'],
 		darkGradient: ['#0d2836', '#060d12']
 	},
 	STL: {
 		primary: '#2F6BDB',
-		secondary: '#FCB514',
 		lightGradient: ['#1A55C0', '#001233'],
 		darkGradient: ['#0f2557', '#070b16']
 	},
 	TBL: {
 		primary: '#4C82E0',
-		secondary: '#FFFFFF',
 		lightGradient: ['#1C4FB8', '#021033'],
 		darkGradient: ['#0e2050', '#080a14']
 	},
 	TOR: {
 		primary: '#4E7FDB',
-		secondary: '#FFFFFF',
 		lightGradient: ['#164AAE', '#001033'],
 		darkGradient: ['#0d1e47', '#090b12']
 	},
 	UTA: {
 		primary: '#69B3E7',
-		secondary: '#000000',
 		lightGradient: ['#3E8FD0', '#05101c'],
 		darkGradient: ['#12283c', '#0a0e12']
 	},
 	VAN: {
 		primary: '#00A15A',
-		secondary: '#00205B',
 		lightGradient: ['#008148', '#001233'],
 		darkGradient: ['#10263e', '#0a120e']
 	},
 	VGK: {
 		primary: '#B4975A',
-		secondary: '#333F42',
 		lightGradient: ['#B4975A', '#23282a'],
 		darkGradient: ['#2e2510', '#0d0f10']
 	},
 	WPG: {
 		primary: '#2E7CD6',
-		secondary: '#AC162C',
 		lightGradient: ['#0057AE', '#020d1f'],
 		darkGradient: ['#0d2544', '#080c12']
 	},
 	WSH: {
 		primary: '#C8102E',
-		secondary: '#041E42',
 		lightGradient: ['#C8102E', '#0a1633'],
 		darkGradient: ['#360a14', '#0a0e14']
 	}
@@ -217,7 +183,6 @@ const PWHL_TEAM_COLORS: Record<string, TeamColors> = {
 	BOS: {
 		// Boston Fleet — fleet green & black
 		primary: '#00B388',
-		secondary: '#000000',
 		lightGradient: ['#00B388', '#00251c'],
 		darkGradient: ['#003d2e', '#0d0d0d']
 	},
@@ -225,42 +190,36 @@ const PWHL_TEAM_COLORS: Record<string, TeamColors> = {
 		// Detroit Clutch — clutch chrome & motor black. Racing red is only a
 		// thin ring around the logo, and a red card would pass for Ottawa's.
 		primary: '#B7B7B8',
-		secondary: '#000000',
 		lightGradient: ['#6B6E72', '#0f1011'],
 		darkGradient: ['#26282a', '#0d0d0d']
 	},
 	HAM: {
 		// Hamilton Havoc — molten steel gold & rusted steel maroon
 		primary: '#F2A91E',
-		secondary: '#64111D',
 		lightGradient: ['#F2A91E', '#431118'],
 		darkGradient: ['#431118', '#0d0d0d']
 	},
 	MIN: {
 		// Minnesota Frost — frost purple & ice blue
 		primary: '#8C6BC8',
-		secondary: '#A4DBE8',
 		lightGradient: ['#582C83', '#1a0f2e'],
 		darkGradient: ['#2c1650', '#120a1f']
 	},
 	MTL: {
 		// Montréal Victoire — burgundy, lifted until it reads on its own card back
 		primary: '#BE3757',
-		secondary: '#000000',
 		lightGradient: ['#862633', '#1f080c'],
 		darkGradient: ['#4a1520', '#0d0d0d']
 	},
 	NY: {
 		// New York Sirens — siren teal & navy
 		primary: '#00B2A9',
-		secondary: '#041E42',
 		lightGradient: ['#00B2A9', '#041E42'],
 		darkGradient: ['#00332f', '#00071a']
 	},
 	OTT: {
 		// Ottawa Charge — charge red & black
 		primary: '#D50032',
-		secondary: '#000000',
 		lightGradient: ['#D50032', '#1a0008'],
 		darkGradient: ['#5c0016', '#0d0d0d']
 	},
@@ -268,21 +227,18 @@ const PWHL_TEAM_COLORS: Record<string, TeamColors> = {
 		// Seattle Torrent — glacier & shadow blue over slate green. Blue leads
 		// the card because a slate one comes out the same teal as New York's.
 		primary: '#8CB7C9',
-		secondary: '#0A5458',
 		lightGradient: ['#6AA2B8', '#0A5458'],
 		darkGradient: ['#0A5458', '#060f10']
 	},
 	SJ: {
 		// San Jose Sea Lions — sunset orange & tidal navy
 		primary: '#F78F25',
-		secondary: '#0A233E',
 		lightGradient: ['#F78F25', '#0A233E'],
 		darkGradient: ['#0A233E', '#060b13']
 	},
 	TOR: {
 		// Toronto Sceptres — royal blue & gold
 		primary: '#307FE2',
-		secondary: '#FFB81C',
 		lightGradient: ['#307FE2', '#001233'],
 		darkGradient: ['#122e5c', '#000d1f']
 	},
@@ -290,7 +246,6 @@ const PWHL_TEAM_COLORS: Record<string, TeamColors> = {
 		// Vancouver Goldeneyes — earthy bronze & Pacific blue. Bronze leads, since
 		// a blue card would pass for Toronto's; gold is only an accent in the logo.
 		primary: '#AF6C45',
-		secondary: '#10457F',
 		lightGradient: ['#AF6C45', '#10457F'],
 		darkGradient: ['#0c2a4d', '#060b14']
 	},
@@ -298,7 +253,6 @@ const PWHL_TEAM_COLORS: Record<string, TeamColors> = {
 		// Vegas Vanguards — cactus green & midnight navy. Navy tiles, because the
 		// logo's green lettering blends into a green one.
 		primary: '#8A9640',
-		secondary: '#0A1F41',
 		lightGradient: ['#687030', '#0A1F41'],
 		darkGradient: ['#0A1F41', '#090d0b']
 	}
@@ -319,7 +273,7 @@ const GAME_PAGE = '#101828';
 /**
  * How far along the card back's gradient the number starts, at the earliest:
  * on the smallest card, for a player with no picture above the name. The back
- * is at its lightest there. scripts/contrast-check.mjs works the figure out
+ * is at its lightest there. scripts/contrast-check.ts works the figure out
  * from the card's markup and fails if the card outgrows this one.
  */
 const BACK_NUMBER_STOP = 0.35;
@@ -432,10 +386,9 @@ function primaryReads(primary: string, darkGradient: [string, string]): boolean 
 /**
  * Build a full palette from a team's official brand color. `brand` drives every
  * shade, so it has to be the team's chromatic color — for the many junior teams
- * whose official first color is black, pass their second color and keep the
- * black as `secondary`.
+ * whose official first color is black, pass their second color.
  */
-function brandPalette(brand: string, secondary: string): TeamColors {
+function brandPalette(brand: string): TeamColors {
 	const hsl = hexToHsl(brand);
 
 	// primary is used as text, borders and glows on near-black, so lift its
@@ -465,7 +418,6 @@ function brandPalette(brand: string, secondary: string): TeamColors {
 
 	return {
 		primary,
-		secondary,
 		// Card front, under the big white number: the brand color itself, lifted
 		// only when it's so dark the number would sit on near-black anyway.
 		lightGradient: [
@@ -478,7 +430,11 @@ function brandPalette(brand: string, secondary: string): TeamColors {
 	};
 }
 
-/** [brand, secondary] per team code, keyed the way the league's feed codes them. */
+/**
+ * [brand, secondary] per team code, keyed the way the league's feed codes them.
+ * Only `brand` is drawn; `secondary` records the official pair, and shows why a
+ * team whose first color is black is drawn in its second.
+ */
 type BrandPair = [brand: string, secondary: string];
 
 const WHL_BRANDS: Record<string, BrandPair> = {
@@ -555,10 +511,7 @@ const QMJHL_BRANDS: Record<string, BrandPair> = {
 
 function derivePalettes(brands: Record<string, BrandPair>): Record<string, TeamColors> {
 	return Object.fromEntries(
-		Object.entries(brands).map(([code, [brand, secondary]]) => [
-			code,
-			brandPalette(brand, secondary)
-		])
+		Object.entries(brands).map(([code, [brand]]) => [code, brandPalette(brand)])
 	);
 }
 
@@ -594,7 +547,6 @@ const FALLBACK_COLORS: DisplayColors = {
 	// A step lighter than the rest, so the number on the card back and the
 	// answer buttons' edges can be made out.
 	primary: '#6b6b6b',
-	secondary: '#555555',
 	lightGradient: ['#555555', '#555555'],
 	darkGradient: ['#1a1a2e', '#16213e'],
 	heading: '#fff'
@@ -626,7 +578,7 @@ type FrontLine = { alpha: number; contrast: number; stop: number };
  *
  * The stops are for the smallest card. The type has a floor there, so the
  * captions wrap and the stack spreads towards the top of the card, well above
- * where it sits on a desktop. scripts/contrast-check.mjs works each one out
+ * where it sits on a desktop. scripts/contrast-check.ts works each one out
  * from the card's markup and fails if the card outgrows these.
  */
 const FRONT_LINES = {
@@ -661,7 +613,7 @@ function inkFor(gradient: [string, string], line: FrontLine): Ink {
 
 /**
  * The points of each gradient the colours here are worked out for, where
- * scripts/contrast-check.mjs can compare them with the card's real layout.
+ * scripts/contrast-check.ts can compare them with the card's real layout.
  */
 export const CARD_STOPS = {
 	name: FRONT_LINES.name.stop,
@@ -670,10 +622,24 @@ export const CARD_STOPS = {
 	backNumber: BACK_NUMBER_STOP
 };
 
-export function frontInk(colors: TeamColors): Record<keyof typeof FRONT_LINES, Ink> {
-	return {
-		name: inkFor(colors.lightGradient, FRONT_LINES.name),
-		number: inkFor(colors.lightGradient, FRONT_LINES.number),
-		prompt: inkFor(colors.lightGradient, FRONT_LINES.prompt)
-	};
+/** How each line of the card front is drawn for one team. Every card of that
+ *  team shares the one object, so it can't be changed. */
+export type FrontInk = Readonly<Record<keyof typeof FRONT_LINES, Readonly<Ink>>>;
+
+// At most one entry per palette. Keyed by the gradient's colours, the only
+// thing the answer depends on, rather than by the object they came in.
+const frontInkCache = new Map<string, FrontInk>();
+
+export function frontInk(colors: TeamColors): FrontInk {
+	const key = colors.lightGradient.join(' ');
+	let ink = frontInkCache.get(key);
+	if (!ink) {
+		ink = {
+			name: inkFor(colors.lightGradient, FRONT_LINES.name),
+			number: inkFor(colors.lightGradient, FRONT_LINES.number),
+			prompt: inkFor(colors.lightGradient, FRONT_LINES.prompt)
+		};
+		frontInkCache.set(key, ink);
+	}
+	return ink;
 }

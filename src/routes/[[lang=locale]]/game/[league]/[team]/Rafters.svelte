@@ -6,9 +6,9 @@
 	type Props = {
 		/** The team's best medal this season. */
 		medal?: Medal | null;
-		/** What it was won for. Shown on hovering over the medal, and what the
-		 *  medal is called for whoever can't see it. */
-		medalTip?: string;
+		/** What it was won for. Shown beside the medal on hover, focus or a tap,
+		 *  and what the medal is called for whoever can't see it. */
+		medalTip?: string | undefined;
 		/** Laid over the right-hand end of the row: the game puts the way into
 		 *  a round about a roster's new players here, and the way to start over
 		 *  once a medal is out of reach. */
@@ -41,7 +41,7 @@
 		<!-- Up by the hair's breadth the drawing leaves above its ribbon, so the
 		     ribbon meets the beam. -->
 		<span class="-mt-px text-xl leading-none">
-			<MedalIcon {medal} label={medalTip} tip={medalTip} />
+			<MedalIcon {medal} label={medalTip} tip={medalTip} focusable />
 		</span>
 	{/if}
 	{#if extra}

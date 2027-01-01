@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { FIXTURE_PATH } from './e2e/seed';
+import { FIXTURE_PATH } from './e2e/seed.ts';
 
 // Deliberately not a port any tool here defaults to. 4173 is `vite preview`'s,
 // and with reuseExistingServer a preview left running — on the real .env, with
@@ -51,6 +51,11 @@ export default defineConfig({
 			// pick up a real ALERT_WEBHOOK_URL from whatever shell environment
 			// happens to run this command, however that value got there.
 			ALERT_WEBHOOK_URL: '',
+			// Purging already needs FLY_APP_NAME, which only a Fly machine has;
+			// blanking these as well keeps a run from holding them at all.
+			CLOUDFLARE_PURGE_TOKEN: '',
+			CLOUDFLARE_ZONE_ID: '',
+			FLY_APP_NAME: '',
 			// Present so the edge-report endpoint is switched on and its own
 			// refusals can be tested; nothing outside this run knows the value.
 			EDGE_TOKEN: 'e2e-throwaway-edge-token-not-a-real-secret'

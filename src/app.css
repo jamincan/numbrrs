@@ -18,7 +18,7 @@
 	/* The dimmest grey that still reads at 4.5:1 on every dark surface text
 	   sits on here, the roster drawer's tinted rows being the lightest of them.
 	   gray-500 does not manage it on any, and gray-400 is brighter than the
-	   quiet text it is for wants to be. scripts/contrast-check.mjs holds it to
+	   quiet text it is for wants to be. scripts/contrast-check.ts holds it to
 	   that. */
 	--color-gray-450: oklch(64% 0.024 262.6);
 }

@@ -1,13 +1,16 @@
 <script lang="ts">
+	import Tip from './Tip.svelte';
 	import { shapeOf, TONES, TROPHIES, type TrophyId } from '#lib/trophies.ts';
 
 	type Props = {
 		trophy: TrophyId;
 		/** Names it for assistive technology. Left out where the words beside it
 		 *  already say which trophy it is, and it is decoration. */
-		label?: string;
-		/** What it was won for, shown under it while the pointer is over it. */
-		tip?: string;
+		label?: string | undefined;
+		/** What it was won for, shown under it: see Tip.svelte. */
+		tip?: string | undefined;
+		/** Lets a tap or the keyboard bring the tip up: see Tip.svelte. */
+		focusable?: boolean;
 		/**
 		 * The width of the drawing's lines, in its own grid units, in place of
 		 * the one it was drawn with. They scale with the drawing, so what is
@@ -19,7 +22,14 @@
 		class?: string;
 	};
 
-	let { trophy, label, tip, weight, class: look = 'h-[1.5em] text-gray-300' }: Props = $props();
+	let {
+		trophy,
+		label,
+		tip,
+		focusable = false,
+		weight,
+		class: look = 'h-[1.5em] text-gray-300'
+	}: Props = $props();
 
 	const uid = $props.id();
 	const drawing = $derived(TROPHIES[trophy]);
@@ -98,19 +108,7 @@
 {/snippet}
 
 {#if tip}
-	<!-- A tooltip of the page's own, as a medal has, and for the same reasons:
-	     see Medal.svelte. Hidden from assistive technology, which has the
-	     trophy's own name. -->
-	<span class="group/trophy relative inline-flex">
-		{@render picture()}
-		<span
-			aria-hidden="true"
-			data-trophy-tip
-			class="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 hidden w-max max-w-52 -translate-x-1/2 rounded-md bg-gray-950 px-2.5 py-1.5 text-center font-sans text-xs leading-snug font-medium tracking-normal text-white normal-case shadow-lg ring-1 ring-white/20 group-hover/trophy:block"
-		>
-			{tip}
-		</span>
-	</span>
+	<Tip text={tip} kind="trophy" {focusable}>{@render picture()}</Tip>
 {:else}
 	{@render picture()}
 {/if}

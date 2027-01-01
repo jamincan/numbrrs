@@ -1,5 +1,5 @@
-import type { Locale } from './i18n';
-import type { LeagueId } from './leagues';
+import type { Locale } from './i18n/index.ts';
+import type { LeagueId } from './leagues.ts';
 
 /**
  * Write a client-side preference cookie: long-lived, Lax, sent to every path,

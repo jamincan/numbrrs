@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 // browser would set — which is all the module reads.
 vi.mock('$app/state', () => ({ page: { route: { id: '/[[lang=locale]]/game/[league]/[team]' } } }));
 
-type Hooks = typeof import('./hooks.client');
+type Hooks = typeof import('./hooks.client.ts');
 type CaughtInput = Parameters<Hooks['handleError']>[0];
 
 let hooks: Hooks;
@@ -18,8 +18,14 @@ function dispatch(target: EventTarget, type: string, fields: Record<string, unkn
 	target.dispatchEvent(Object.assign(new Event(type), fields));
 }
 
-function sent(): { message: string; stack: string | null; route: string }[] {
-	return fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+interface Sent {
+	message: string;
+	stack: string | null;
+	route: string;
+}
+
+function sent(): Sent[] {
+	return fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)) as Sent);
 }
 
 function navigationEvent(routeId: string | null = '/admin'): CaughtInput['event'] {
@@ -37,7 +43,7 @@ beforeEach(async () => {
 	vi.stubGlobal('document', doc);
 	vi.stubGlobal('location', { pathname: '/game/nhl/TOR' });
 	vi.stubGlobal('fetch', fetchMock);
-	hooks = await import('./hooks.client');
+	hooks = await import('./hooks.client.ts');
 });
 
 describe('handleError', () => {

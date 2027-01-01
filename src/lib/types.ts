@@ -6,9 +6,11 @@
  * identical to what the schema actually produces.
  */
 
+import type { LeagueId } from './leagues.ts';
+
 export interface Team {
 	id: string;
-	league: string;
+	league: LeagueId;
 	name: string;
 	nameFr: string | null;
 	abbreviation: string;
@@ -17,7 +19,7 @@ export interface Team {
 }
 
 export interface Player {
-	league: string;
+	league: LeagueId;
 	id: number;
 	teamId: string;
 	firstName: string;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { PageProps } from './$types';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -19,12 +20,12 @@
 	import { teamLogo } from '#lib/logos.ts';
 	import { RecordBook } from '#lib/records.svelte.ts';
 	import { getTeamColors } from '#lib/team-colors.ts';
-	import { teamName } from '#lib/team-names.ts';
+	import { byPlace, teamName } from '#lib/team-names.ts';
 	import { trophiesHeld } from '#lib/trophies.ts';
 
 	const i18n = getI18n();
 
-	let { data } = $props();
+	let { data }: PageProps = $props();
 	let { teams, marks } = $derived(data);
 
 	// The league to show arrives from the server (the URL's, else the cookie's),
@@ -62,7 +63,9 @@
 		}
 	}
 
-	const leagueTeams = $derived(teams.filter((t) => t.league === league));
+	// The server sends the teams in no particular order; this is the one a fan
+	// looks for them in, which depends on the language the names are in.
+	const leagueTeams = $derived(teams.filter((t) => t.league === league).sort(byPlace(i18n.locale)));
 
 	// Medals are this browser's own, read once the page has mounted: the markup
 	// the server sends is shared by every visitor and shows none. So a tile or a
@@ -133,7 +136,7 @@
 				{#each trophies as trophy (trophy)}
 					{const tip = $derived(i18n.m.trophies.tip(trophy, records.season))}
 					<li class="flex">
-						<Trophy {trophy} label={tip} {tip} class="h-12 text-gray-300 sm:h-23" />
+						<Trophy {trophy} label={tip} {tip} focusable class="h-12 text-gray-300 sm:h-23" />
 					</li>
 				{/each}
 			</ul>
@@ -149,9 +152,9 @@
 			<!-- Links in a nav, not a tablist: each one is an address the server
 			     answers, and there is no tabpanel for a tab to control.
 
-			     Preloading is off because the app-wide default would fetch a league's
-			     page whenever the pointer crossed its tab, for a click that never
-			     follows the link. -->
+			     Preloading is off because a tab is switched in the page, without
+			     following its link, so fetching the link's data on a tap would be
+			     wasted. -->
 			<nav
 				class="flex flex-wrap justify-center rounded-lg border border-white/10 bg-white/5 p-1"
 				aria-label={i18n.m.home.league}
@@ -202,9 +205,10 @@
 			     capped, so a league can still be filling in server-side. -->
 			<p class="text-center text-gray-400">{i18n.m.home.teamsSyncing}</p>
 		{:else}
-			<!-- Opening a team syncs its roster, so preload on tap rather than the
-			     app-wide hover: sweeping the cursor over the grid would otherwise
-			     kick off a fetch for every tile the pointer crossed. -->
+			<!-- On tap, as the app-wide default in app.html already is, and said
+			     again here because it matters most here: opening a team syncs its
+			     roster, so preloading on hover would start a fetch for every tile
+			     the pointer crossed. -->
 			<div
 				class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
 				data-sveltekit-preload-data="tap"

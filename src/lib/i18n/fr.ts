@@ -1,5 +1,5 @@
-import type { Messages } from './messages';
-import type { Gender } from './index';
+import type { Messages } from './messages.ts';
+import type { Gender } from './index.ts';
 import type { TrophyId } from '#lib/trophies.ts';
 
 /**
@@ -94,10 +94,13 @@ export const fr: Messages = {
 		missesTitle: 'Erreurs',
 		missesBody:
 			'Une mauvaise réponse vous montre qui porte vraiment le numéro, ainsi que le numéro de la personne que vous aviez choisie. La carte revient quelques cartes plus tard, et la partie continue jusqu’à ce que tout l’alignement soit trouvé. Il arrive que deux noms partagent un numéro au cours d’une saison; les deux sont alors de bonnes réponses.',
+		keyboardTitle: 'Au clavier',
+		keyboardBody:
+			'Tapez le début d’un prénom ou d’un nom de famille pour vous rendre à cette personne parmi les réponses, puis appuyez sur Entrée pour répondre. La même lettre tapée de nouveau passe au nom suivant qui commence par elle. Quand le mode Apprendre vous présente une nouvelle personne, Entrée passe à la suite.',
 		medalsTitle: 'Médailles',
-		medalsBody: `Trouvez tout l’alignement à un niveau de quiz sans une seule erreur et vous gagnez sa médaille${NBSP}: le bronze pour Facile, l’argent pour Moyen, l’or pour Difficile. La médaille à côté du décompte, sous les cartes, indique si le sans-faute tient toujours. Après une erreur, vous pouvez recommencer, ou continuer et terminer l’alignement. Changer de niveau en cours de partie fait compter celle-ci au plus facile des niveaux utilisés, et passer au niveau Apprendre ou le quitter recommence la partie.`,
+		medalsBody: `Trouvez tout l’alignement à un niveau de quiz sans une seule erreur et vous gagnez sa médaille${NBSP}: le bronze pour Facile, l’argent pour Moyen, l’or pour Difficile. Tant que la partie est sans faute, la médaille en jeu s’affiche au-dessus des cartes, à côté du nom du niveau. Après une erreur, elle devient grise${NBSP}: vous pouvez recommencer, ou continuer et terminer l’alignement. Changer de niveau en cours de partie fait compter celle-ci au plus facile des niveaux utilisés, et passer au niveau Apprendre ou le quitter recommence la partie.`,
 		medalsWhere:
-			'Votre meilleure médaille pour une équipe figure sur sa tuile à la page d’accueil et à côté de son nom quand vous y jouez. L’onglet de chaque ligue compte les équipes pour lesquelles vous avez l’or.',
+			'Votre meilleure médaille pour une équipe figure sur sa tuile à la page d’accueil et en haut de sa page quand vous y jouez. L’onglet de chaque ligue compte les équipes pour lesquelles vous avez l’or.',
 		newTitle: 'Changements à l’alignement',
 		newBody:
 			'Les alignements changent au fil de la saison. Quand une équipe que vous avez jouée jusqu’au bout ajoute quelqu’un ou change un numéro, sa tuile à la page d’accueil indique combien de cartes sont nouvelles pour vous, et la page de l’équipe propose une courte partie au niveau Apprendre pour celles-là seulement. Votre médaille n’est pas touchée.',
@@ -118,7 +121,8 @@ export const fr: Messages = {
 	card: {
 		prompt: 'Qui porte ce numéro?',
 		correct: 'Exact!',
-		wrong: 'Raté'
+		wrong: 'Raté',
+		newPlayer: (gender) => (gender === 'f' ? 'Nouvelle' : 'Nouveau')
 	},
 
 	game: {
@@ -144,6 +148,7 @@ export const fr: Messages = {
 			gold: 'médaille d’or'
 		},
 		congratulations: 'Félicitations!',
+		finished: 'Terminé!',
 		allIdentified: (gender) =>
 			gender === 'f'
 				? 'Vous avez identifié toutes les joueuses de cette équipe!'
@@ -180,6 +185,12 @@ export const fr: Messages = {
 		finalLap: (count) => `Dernier tour${NBSP}: ${count} à trouver`,
 		lapStart: `Dernier tour${NBSP}: toutes les cartes une dernière fois, et cette fois l’alignement garde ses numéros pour lui.`,
 		tryLevel: (level) => `Essayer le niveau ${level}`,
+		share: 'Partager le résultat',
+		copied: 'Copié',
+		confirmRestartTitle: (level) => `Recommencer au niveau ${level}?`,
+		confirmRestartBody: 'Vous perdrez la progression de cette partie.',
+		confirmRestartYes: 'Recommencer',
+		confirmRestartNo: 'Continuer',
 		learnNew: (count, gender) => `Apprendre ${count} ${newcomers(count, gender)}`,
 		hideRoster: 'masquer l’alignement',
 		showAll: 'tout afficher',
@@ -223,7 +234,7 @@ export const fr: Messages = {
 			'Un code de visite, décrit ci-dessous'
 		],
 		hashTitle: 'Le code de visite',
-		hashBody: `Pour distinguer deux visiteurs au cours d’une même journée, votre adresse IP et votre navigateur sont hachés avec une valeur aléatoire. Cette valeur est régénérée chaque jour et n’est jamais écrite sur disque${NBSP}: une fois la journée terminée, plus rien ne relie le code à vous, et le code d’aujourd’hui ne peut être rapproché de celui de demain. Votre adresse IP elle-même n’est jamais inscrite dans la base de données du site. Le seul endroit où le site consigne une adresse IP est le journal de son serveur, conservé peu de temps${NBSP}: une tentative refusée ou échouée d’accéder à la page d’administration du site y est notée avec l’adresse d’où elle provient.`,
+		hashBody: `Pour distinguer deux visiteurs au cours d’une même journée, votre adresse IP et votre navigateur sont hachés avec une valeur aléatoire. Cette valeur est régénérée chaque jour et n’est jamais écrite sur disque${NBSP}: une fois la journée terminée, plus rien ne relie le code à vous, et le code d’aujourd’hui ne peut être rapproché de celui de demain. Votre adresse IP elle-même n’est jamais inscrite dans la base de données du site. Le seul endroit où le site consigne une adresse IP est le journal de son serveur, conservé peu de temps${NBSP}: une tentative refusée ou échouée d’accéder à la page d’administration du site, ou une visite refusée pour avoir envoyé trop de requêtes à la fois, y est notée avec l’adresse d’où elle provient.`,
 		cookiesTitle: 'Témoins (cookies)',
 		cookiesBody:
 			'Aucun n’est utilisé à des fins de mesure. Deux témoins retiennent vos préférences — votre langue (numbrrs_locale) et le dernier onglet de ligue ouvert (numbrrs_league) — pendant un an chacun. Votre niveau de jeu est gardé dans le stockage local de votre navigateur (numbrrs_difficulty) et n’est jamais envoyé au serveur. Il en va de même des médailles et des meilleurs résultats que vous obtenez, et des noms que vous avez déjà trouvés (numbrrs_records), qui ne sont pas envoyés non plus. Il en va de même d’une note indiquant que vous avez fermé l’indice sur le changement de niveau (numbrrs_level_hint). Vous pouvez tout effacer en tout temps dans votre navigateur, et la page Comment jouer a un bouton qui efface vos résultats. La partie en cours est gardée dans le stockage de session de l’onglet (sous des clés commençant par numbrrs_game, une par équipe), n’est jamais envoyée au serveur et disparaît à la fermeture de l’onglet.',

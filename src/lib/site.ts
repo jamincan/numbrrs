@@ -37,3 +37,15 @@ export const OWN_HOSTNAMES = new Set([
 	FLY_HOSTNAME,
 	...REDIRECT_HOSTNAMES
 ]);
+
+/**
+ * Endpoints asked for from outside the app's own pages, by path. Here rather
+ * than beside their handlers because the callers are elsewhere — Fly's health
+ * check, the uptime Worker, the deploy script, the browser — and the rate
+ * limit's exemptions (request-policy.ts) have to name the same paths they do.
+ * The Worker-only reports have their own modules: `HIT_PATH` in
+ * #lib/edge-hits, `EDGE_ERROR_PATH` in #lib/edge-errors.
+ */
+export const HEALTH_PATH = '/api/health';
+export const STATUS_PATH = '/api/status';
+export const CLIENT_ERROR_PATH = '/api/client-error';

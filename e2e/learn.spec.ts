@@ -1,27 +1,24 @@
 import { test, expect, type Page } from '@playwright/test';
-import { SHORT_PLAYERS, SHORT_TEAM } from './seed';
-
-/** The progress bar, when what it says starts with this: the count of players
- *  left, which is said and not shown. */
-const progressSays = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext^="${text}"]`);
-/** And when it says this anywhere: what has become of the medal. */
-const progressMentions = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext*="${text}"]`);
+import { SHORT_PLAYERS, SHORT_TEAM } from './seed.ts';
+import {
+	NUMBER_PATTERN,
+	fullName,
+	gamePath,
+	progressMentions,
+	progressSays,
+	rosterEntry,
+	endSummary,
+	expectEndHeading
+} from './helpers.ts';
 
 // Learn, the level a first visit starts on: players dealt face up a batch at a
 // time, asked about soon after, and then a final lap with the roster's numbers
 // hidden. The short roster is six players, so one batch of five and one of one.
 
-const GAME_PATH = `/game/${SHORT_TEAM.league}/${SHORT_TEAM.code}`;
+const GAME_PATH = gamePath(SHORT_TEAM);
 const SAVED_GAME = `numbrrs_game:${SHORT_TEAM.league}:${SHORT_TEAM.code}`;
-const NUMBER_PATTERN = /^#\d+$/;
 
 type FixturePlayer = (typeof SHORT_PLAYERS)[number];
-
-function fullName(player: { firstName: string; lastName: string }): string {
-	return `${player.firstName} ${player.lastName}`;
-}
 
 /** The card in the draw pile, whichever way up it is. */
 const deckSlot = (page: Page) => page.locator('.card-slot').first();
@@ -32,11 +29,6 @@ const answers = (page: Page) =>
 
 async function drawnNumber(page: Page): Promise<number> {
 	return Number((await deckSlot(page).getByText(NUMBER_PATTERN).first().innerText()).slice(1));
-}
-
-/** A player's entry in the roster, shown in full at the default viewport. */
-function rosterEntry(page: Page, player: FixturePlayer) {
-	return page.locator('li').filter({ hasText: fullName(player) });
 }
 
 /**
@@ -81,6 +73,11 @@ test('a first visit is to Learn, which opens on a player dealt face up', async (
 	expect(wearers.some((name) => card.includes(name))).toBe(true);
 	expect(card).toContain(`#${sweaterNumber}`);
 	expect(card).not.toContain('Who wears this number?');
+	// Marked new where a verdict would go, for the eye only: the announcement
+	// says "New:" to assistive technology.
+	await expect(deckSlot(page).locator('[data-new]')).toHaveText('New');
+	await expect(deckSlot(page).locator('[data-new]')).toBeVisible();
+	expect(card).not.toMatch(/\bNew\b/);
 
 	// Nothing to answer: the one control is the way on.
 	await expect(answers(page)).toHaveCount(1);
@@ -92,6 +89,34 @@ test('a first visit is to Learn, which opens on a player dealt face up', async (
 	await expect(page.getByRole('status')).toHaveText(/^New: #\d+ is .+\.$/);
 	await expect(page.getByRole('group', { name: 'Answer choices' })).toBeFocused();
 	await expect(progressSays(page, '6 to learn')).toBeVisible();
+});
+
+test('on an introduction, Enter on the answers moves on, once however long it is held', async ({
+	page
+}) => {
+	const introduced = async () => {
+		const raw = await page.evaluate((key) => sessionStorage.getItem(key), SAVED_GAME);
+		return raw ? (JSON.parse(raw) as { introduced: number[] }).introduced.length : 0;
+	};
+	const choices = page.getByRole('group', { name: 'Answer choices' });
+
+	// Where focus is put after every move: no need to Tab to Next first.
+	await choices.focus();
+	await page.keyboard.press('Enter');
+	await expect.poll(introduced).toBe(1);
+	await expect(choices).toBeFocused();
+
+	// The first batch is five introductions, and a question about one comes at
+	// least two cards after it, so the next card is an introduction too. A key
+	// held down moves on from it and no further.
+	await expect(nextButton(page)).toBeVisible();
+	await page.keyboard.down('Enter');
+	await page.keyboard.down('Enter');
+	await page.keyboard.down('Enter');
+	await page.keyboard.up('Enter');
+	await expect.poll(introduced).toBe(2);
+	await expect(nextButton(page)).toBeVisible();
+	expect(await introduced()).toBe(2);
 });
 
 test('plays from introductions, through an open-book quiz, to a scored final lap', async ({
@@ -112,6 +137,10 @@ test('plays from introductions, through an open-book quiz, to a scored final lap
 		if (named) learned.push(named);
 	}
 	await expect(progressSays(page, '5 to learn')).toBeVisible();
+	// The card a right answer turned over carries its verdict, not the mark.
+	const pile = page.locator('.card-slot').nth(1);
+	await expect(pile.getByText('Correct!')).toBeVisible();
+	await expect(pile.locator('[data-new]')).toHaveCount(0);
 
 	// An open book: once a player is learned the roster shows their number.
 	// Looked at on an introduction, when nobody is being offered as an answer.
@@ -155,9 +184,10 @@ test('plays from introductions, through an open-book quiz, to a scored final lap
 
 	// Scored on the lap, with no medal: what Learn leads to is the first level
 	// that has one.
-	const summary = page.getByRole('group', { name: 'Congratulations!' });
+	const summary = endSummary(page);
 	await expect(summary).toBeFocused();
 	await expect(summary).toContainText('First try: 6 / 6');
+	await expectEndHeading(page, true);
 	await expect(summary).not.toContainText('medal');
 	await expect(page.getByText('Best this season at Learn: 6 / 6')).toBeVisible();
 
@@ -194,7 +224,8 @@ test('a miss in the final lap is scored, and the player is asked twice more', as
 	// Six players, one of them named twice after the miss: right soon after
 	// being corrected, then right again at the end.
 	expect(guesses).toBe(8);
-	const summary = page.getByRole('group', { name: 'Congratulations!' });
+	const summary = endSummary(page);
 	await expect(summary).toContainText('First try: 5 / 6');
+	await expectEndHeading(page, false);
 	await expect(page.getByRole('heading', { name: 'Missed on the first try' })).toBeVisible();
 });

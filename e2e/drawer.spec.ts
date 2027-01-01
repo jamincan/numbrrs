@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { FIXTURE_PLAYERS, FIXTURE_TEAM } from './seed';
+import { FIXTURE_PLAYERS, FIXTURE_TEAM } from './seed.ts';
+import { gamePath } from './helpers.ts';
 
-const GAME_PATH = `/game/${FIXTURE_TEAM.league}/${FIXTURE_TEAM.code}`;
+const GAME_PATH = gamePath(FIXTURE_TEAM);
 
 // The fixture's roster as the drawer lists it: by position, then by name. Not
 // the order the players are stored in.

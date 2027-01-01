@@ -1,15 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { FIXTURE_PLAYERS, FIXTURE_TEAM, NUMBERLESS_TEAM } from './seed';
+import { FIXTURE_PLAYERS, FIXTURE_TEAM, NUMBERLESS_TEAM } from './seed.ts';
+import { drawnCard, endSummary, gamePath } from './helpers.ts';
 
-const NUMBER_PATTERN = /^#\d+$/;
-const GAME_PATH = `/game/${FIXTURE_TEAM.league}/${FIXTURE_TEAM.code}`;
-
-/** The front of the card in the draw pile. Once it is on screen the page has
- *  hydrated: the server's markup holds an undealt deck, and the first card is
- *  only turned up by the browser. */
-function drawnCard(page: Page) {
-	return page.locator('.card-slot').first().getByText(NUMBER_PATTERN).first();
-}
+const GAME_PATH = gamePath(FIXTURE_TEAM);
 
 async function playerOnCard(page: Page) {
 	const sweaterNumber = Number((await drawnCard(page).innerText()).slice(1));
@@ -178,7 +171,7 @@ test.describe('when there is no game to play', () => {
 
 		await expect(page.getByText("The roster isn't available right now.")).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
-		await expect(page.getByText('Congratulations!')).toHaveCount(0);
+		await expect(endSummary(page)).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Play Again' })).toHaveCount(0);
 	});
 

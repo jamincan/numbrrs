@@ -20,7 +20,7 @@ import type { Locale } from '#lib/i18n/index.ts';
  *   about the team names; both leagues keep their English acronyms, since
  *   neither uses a French one.
  */
-const FRENCH_NAMES: Record<string, string> = {
+export const FRENCH_NAMES: Readonly<Record<string, string>> = {
 	'nhl:ANA': "Ducks d'Anaheim",
 	'nhl:BOS': 'Bruins de Boston',
 	'nhl:BUF': 'Sabres de Buffalo',
@@ -152,4 +152,33 @@ export function teamName(locale: Locale, team: TeamNameSource): string {
 		FRENCH_NAMES[`${team.league.toLowerCase()}:${team.abbreviation.toUpperCase()}`] ??
 		team.name
 	);
+}
+
+/** A French team name is its nickname, then the place: "Canadiens de Montréal",
+ *  "Sénateurs d'Ottawa", "Mammoth de l'Utah". The longer linking words come
+ *  first, so that "de la Caroline" isn't read as the place "la Caroline". */
+const FRENCH_PLACE = /^.+? (?:de la |de l['’]|du |des |de |d['’])(.+)$/;
+
+/**
+ * Where a team plays, as its name in this locale gives it. English names start
+ * with the place already ("Montréal Canadiens"); French ones end with it. A
+ * French name that doesn't take that form is its own place, so it still sorts,
+ * by its first word.
+ */
+export function teamPlace(locale: Locale, team: TeamNameSource): string {
+	const name = teamName(locale, team);
+	if (locale === 'en') return name;
+	return FRENCH_PLACE.exec(name)?.[1] ?? name;
+}
+
+/**
+ * Teams in the order a fan looks for them in: by place, as NHL.com lists them
+ * in both languages, and two teams in one place by name (the Islanders, then
+ * the Rangers). Compared the way the locale sorts words, accents included.
+ */
+export function byPlace(locale: Locale): (a: TeamNameSource, b: TeamNameSource) => number {
+	const collator = new Intl.Collator(locale);
+	return (a, b) =>
+		collator.compare(teamPlace(locale, a), teamPlace(locale, b)) ||
+		collator.compare(teamName(locale, a), teamName(locale, b));
 }

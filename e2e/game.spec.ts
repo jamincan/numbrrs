@@ -1,40 +1,22 @@
 import { test, expect, type Page } from '@playwright/test';
-import { FIXTURE_PLAYERS, FIXTURE_TEAM } from './seed';
+import { FIXTURE_PLAYERS, FIXTURE_TEAM } from './seed.ts';
+import {
+	NUMBER_PATTERN,
+	chooseLevel,
+	drawnNumber,
+	expectTapTarget,
+	fullName,
+	progressMentions,
+	progressSays,
+	rosterEntry
+} from './helpers.ts';
 
-const NUMBER_PATTERN = /^#\d+$/;
 const SAVED_GAME = `numbrrs_game:${FIXTURE_TEAM.league}:${FIXTURE_TEAM.code}`;
-
-/** The progress bar, when what it says starts with this: the count of players
- *  left, which is said and not shown. */
-const progressSays = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext^="${text}"]`);
-/** And when it says this anywhere: what has become of the medal. */
-const progressMentions = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext*="${text}"]`);
-
-/** The number on the card currently being asked about — scoped to the draw
- *  pile (the first of the two card slots), and to the first match within it:
- *  HockeyCard renders both card faces at all times (the flip is a CSS
- *  transform, not conditional markup), so the front's number and the back's
- *  "#NN" under the player's name are both in the DOM simultaneously. */
-async function drawnNumber(page: Page): Promise<number> {
-	const text = await page
-		.locator('.card-slot')
-		.first()
-		.getByText(NUMBER_PATTERN)
-		.first()
-		.innerText();
-	return Number(text.slice(1));
-}
 
 function playerFor(sweaterNumber: number) {
 	const player = FIXTURE_PLAYERS.find((p) => p.sweaterNumber === sweaterNumber);
 	if (!player) throw new Error(`No fixture player wears #${sweaterNumber}`);
 	return player;
-}
-
-function fullName(player: { firstName: string; lastName: string }): string {
-	return `${player.firstName} ${player.lastName}`;
 }
 
 /** A numbered player who is not the answer to the card that's up. */
@@ -46,11 +28,6 @@ function someoneElse(sweaterNumber: number) {
 	return wrong;
 }
 
-async function chooseLevel(page: Page, level: string) {
-	await page.getByRole('button', { name: 'Level' }).click();
-	await page.getByRole('menuitemradio', { name: level }).click();
-}
-
 /** The names that can be picked for the card that's up, in the order shown.
  *  Only a player on offer is a button, in either drawer layout. */
 function offered(page: Page) {
@@ -59,11 +36,6 @@ function offered(page: Page) {
 
 async function offeredNames(page: Page): Promise<string[]> {
 	return (await offered(page).allInnerTexts()).map((name) => name.replace(/\s+/g, ' ').trim());
-}
-
-/** A player's entry in the roster, shown in full at the default viewport. */
-function rosterEntry(page: Page, player: { firstName: string; lastName: string }) {
-	return page.locator('li').filter({ hasText: fullName(player) });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -89,6 +61,32 @@ test('a correct guess finds the player', async ({ page }) => {
 	await expect(status).toContainText('Correct');
 	await expect(status).toContainText(fullName(player));
 	await expect(progressSays(page, '9 left')).toBeVisible();
+});
+
+test('typing the start of a name moves to that answer, and Enter answers', async ({ page }) => {
+	await chooseLevel(page, 'Hard');
+	await expect(progressSays(page, '10 left')).toBeVisible();
+
+	// A player whose surname starts with letters no other name on offer does.
+	const numbered = FIXTURE_PLAYERS.filter((p) => p.sweaterNumber !== null);
+	const starts = (p: (typeof numbered)[number], letters: string) =>
+		[p.firstName, p.lastName].some((name) => name.toLowerCase().startsWith(letters));
+	const target = numbered.find((p) => {
+		const letters = p.lastName.slice(0, 3).toLowerCase();
+		return numbered.filter((other) => starts(other, letters)).length === 1;
+	});
+	if (!target) throw new Error('Fixture needs a surname with letters of its own');
+
+	const choices = page.getByRole('group', { name: 'Answer choices' });
+	await choices.focus();
+	await page.keyboard.type(target.lastName.slice(0, 3));
+	await expect(page.getByRole('button', { name: fullName(target) })).toBeFocused();
+	// Only focus has moved: nothing has been answered.
+	await expect(progressSays(page, '10 left')).toBeVisible();
+	await expect(page.getByRole('status')).toBeEmpty();
+
+	await page.keyboard.press('Enter');
+	await expect(page.getByRole('status')).toContainText(fullName(target));
 });
 
 test('an incorrect guess finds nobody, and says what the player picked wears', async ({ page }) => {
@@ -131,6 +129,7 @@ test('a miss puts the medal out of reach, and a restart brings it back', async (
 	await expect(lost).toBeVisible();
 	await expect(inReach).toHaveCount(0);
 
+	await expectTapTarget(restart);
 	await restart.click();
 	await expect(progressSays(page, '10 left')).toBeVisible();
 	await expect(inReach).toBeVisible();
@@ -230,7 +229,12 @@ test('changing to or from Learn starts the game over, whatever has been done in 
 	await page.getByRole('button', { name: fullName(player) }).click();
 	await expect(progressSays(page, '9 left')).toBeVisible();
 
+	// With a guess in the run, the change is asked about first.
 	await chooseLevel(page, 'Learn');
+	await page
+		.getByRole('dialog', { name: 'Start over at Learn?' })
+		.getByRole('button', { name: 'Start over' })
+		.click();
 
 	await expect(progressSays(page, '10 to learn')).toBeVisible();
 	await expect(next).toBeVisible();

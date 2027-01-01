@@ -23,8 +23,9 @@ export interface Level {
 	/**
 	 * A closed-book level never shows a number in the roster and draws its
 	 * wrong answers from the whole roster, found or not, so the last card is as
-	 * hard as the first. Learn is the open book: found players drop out of the
-	 * answers and the roster fills in with their numbers.
+	 * hard as the first. Learn is the open book: the roster fills in with the
+	 * numbers of the players found, and its cards draw their answers from the
+	 * players introduced so far (see `learnOptions`).
 	 */
 	closedBook: boolean;
 }
@@ -173,6 +174,17 @@ export const QUIZ_AFTER_MAX = 3;
 /** How many players already learned are asked about again with each new batch. */
 export const REVIEWS_PER_GROUP = 2;
 
+/** How many mix-ups are remembered; the oldest are dropped past this. */
+export const MAX_CONFUSIONS = 60;
+
+/**
+ * Where a game of Learn has got to. `learn` is the roster being introduced, a
+ * few players at a time, with the roster as an open book. `lap` is the final
+ * lap: every player once more, with the book shut, which is what the score is
+ * taken from. Null at the quiz levels, which are one closed-book run.
+ */
+export type Phase = 'learn' | 'lap' | null;
+
 /**
  * Put a card back into the draw pile a few cards down, so a missed one comes
  * up again while the answer it was corrected with is still fresh: close enough
@@ -223,16 +235,13 @@ function pickOptions<P extends GamePlayer>(
 }
 
 /**
- * Answer options for a drawn card: its player plus enough others to fill out
- * the level's option count.
- *
- * In an open book the others are players not yet identified, so the choice
- * narrows as the roster is learned. In a closed-book level they are drawn from
- * everyone with a number, identified or not: the last card offers as many
- * names as the first.
+ * Answer options for a quiz card, at a quiz level or in Learn's final lap: its
+ * player plus enough others to fill out the level's option count. The others
+ * are drawn from everyone with a number, found or not, so the last card offers
+ * as many names as the first. Learn's own cards are `learnOptions`'s.
  *
  * A level that offers only some of the candidates shuffles them. One that
- * offers them all in a closed book (Hard, or any level on a roster that small)
+ * offers them all (Hard, or any level on a roster that small)
  * lists them in roster order instead, the same for every card, so a name is
  * found where it was last time rather than hunted for.
  *
@@ -247,17 +256,14 @@ function pickOptions<P extends GamePlayer>(
  */
 export function cardOptions<P extends GamePlayer>(
 	roster: readonly P[],
-	identified: readonly number[],
 	player: P,
 	level: Level,
 	random: () => number = Math.random,
 	avoidIds: readonly number[] = [],
 	preferIds: readonly number[] = []
 ): number[] {
-	const pool = level.closedBook
-		? roster.filter((p) => p.sweaterNumber != null)
-		: roster.filter((p) => !identified.includes(p.id));
-	if (level.closedBook && level.choices >= pool.length) return pool.map((p) => p.id);
+	const pool = roster.filter((p) => p.sweaterNumber != null);
+	if (level.choices >= pool.length) return pool.map((p) => p.id);
 	const count = Math.min(level.choices, pool.length);
 	return pickOptions(pool, player, count, random, avoidIds, preferIds);
 }

@@ -1,5 +1,7 @@
+import { CLIENT_ERROR_PATH } from '#lib/site.ts';
 import type { HandleClientError } from '@sveltejs/kit/hooks';
 import { page } from '$app/state';
+import { messageOf, stackOf } from '#lib/errors.ts';
 
 /**
  * The game runs in the browser, so the failures most likely to break it — a CSP
@@ -11,7 +13,7 @@ import { page } from '$app/state';
  * is often immediately followed by the visitor closing the tab.
  */
 
-const ENDPOINT = '/api/client-error';
+const ENDPOINT = CLIENT_ERROR_PATH;
 
 /**
  * Reports per page load. A fault in something that runs every frame or on every
@@ -68,19 +70,6 @@ function fromExtension(...sources: unknown[]): boolean {
 	return sources.some((source) => typeof source === 'string' && EXTENSION.test(source));
 }
 
-function stackOf(value: unknown): string | null {
-	return value instanceof Error && typeof value.stack === 'string' ? value.stack : null;
-}
-
-function messageOf(value: unknown): string {
-	if (value instanceof Error) return value.message || value.name;
-	try {
-		return String(value);
-	} catch {
-		return 'unprintable value';
-	}
-}
-
 export const handleError: HandleClientError = ({ kind, error, event }) => {
 	// A 404 or an error(4xx) from a load is the app working as intended. What is
 	// worth reporting is an error nobody raised on purpose, and a deliberate 5xx,
@@ -100,7 +89,9 @@ export const handleError: HandleClientError = ({ kind, error, event }) => {
 // and are most of what can break a game that runs entirely in the browser.
 
 window.addEventListener('error', (event) => {
-	const { filename, error } = event;
+	// Typed `any` by the DOM, and really whatever was thrown.
+	const { filename } = event;
+	const error: unknown = event.error;
 	// Checked rather than assumed: a script can dispatch a bare `error` event of
 	// its own, and a listener that threw on one would be reporting itself.
 	const message = typeof event.message === 'string' ? event.message : '';
@@ -118,7 +109,7 @@ window.addEventListener('error', (event) => {
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-	const { reason } = event;
+	const reason: unknown = event.reason;
 	if (fromExtension(stackOf(reason))) return;
 
 	report(

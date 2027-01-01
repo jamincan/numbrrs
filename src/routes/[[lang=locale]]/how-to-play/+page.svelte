@@ -82,6 +82,9 @@
 	<h2 class="font-condensed mb-3 text-xl font-bold text-white">{i18n.m.howTo.missesTitle}</h2>
 	<p class="mb-10 text-gray-400">{i18n.m.howTo.missesBody}</p>
 
+	<h2 class="font-condensed mb-3 text-xl font-bold text-white">{i18n.m.howTo.keyboardTitle}</h2>
+	<p class="mb-10 text-gray-400">{i18n.m.howTo.keyboardBody}</p>
+
 	<h2 class="font-condensed mb-3 text-xl font-bold text-white">{i18n.m.howTo.medalsTitle}</h2>
 	<p class="mb-4 text-gray-400">{i18n.m.howTo.medalsBody}</p>
 	<p class="mb-10 text-gray-400">{i18n.m.howTo.medalsWhere}</p>

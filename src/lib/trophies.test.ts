@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LEAGUE_IDS } from './leagues';
+import { LEAGUE_IDS } from './leagues.ts';
 import {
 	LEAGUE_TROPHY,
 	MEMORIAL_LEAGUES,
@@ -8,7 +8,7 @@ import {
 	trophyOrder,
 	TROPHIES,
 	type TrophyId
-} from './trophies';
+} from './trophies.ts';
 
 describe('trophies', () => {
 	const ids = Object.keys(TROPHIES) as TrophyId[];

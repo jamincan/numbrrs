@@ -13,8 +13,8 @@
 		player: Player;
 		team: Team;
 		correct?: boolean | null;
-		/** Shown back-side up with no verdict on it: a player being introduced
-		 *  rather than asked about. */
+		/** Shown back-side up and marked new, with no verdict on it: a player
+		 *  being introduced rather than asked about. */
 		faceUp?: boolean;
 	};
 
@@ -199,6 +199,18 @@
 								<path d="M6 6l12 12M18 6L6 18" />
 							</svg>
 							{i18n.m.card.wrong}
+						</span>
+					{:else if faceUp}
+						<!-- Where a verdict would be, for a player being introduced rather
+						     than asked about. A fixed colour, neither a verdict's nor the
+						     team's. Hidden from assistive technology, which is told "New:"
+						     with the player's name as the card is dealt. -->
+						<span
+							data-new
+							aria-hidden="true"
+							class="font-condensed mt-[2cqw] rounded-full bg-blue-700 px-[5.5cqw] py-[1.5cqw] text-[max(0.75rem,5cqw)] font-bold text-white"
+						>
+							{i18n.m.card.newPlayer(leagueGender(team.league))}
 						</span>
 					{/if}
 				</div>

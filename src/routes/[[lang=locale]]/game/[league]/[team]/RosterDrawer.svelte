@@ -4,6 +4,7 @@
 	import { getI18n } from '#lib/i18n/state.svelte.ts';
 	import type { Gender } from '#lib/i18n/index.ts';
 	import { FORWARD_POSITION_CODES, KNOWN_POSITION_CODES } from '#lib/i18n/messages.ts';
+	import { spellsName, TYPE_AHEAD_PAUSE, typeAheadMatch } from '#lib/type-ahead.ts';
 	import type { Player } from '#lib/types.ts';
 
 	const i18n = getI18n();
@@ -28,7 +29,7 @@
 		onnext: () => void;
 		/** Whatever currently wraps the answer buttons, for the parent to move
 		 *  focus to. */
-		choices?: HTMLElement;
+		choices?: HTMLElement | undefined;
 	} = $props();
 
 	const uid = $props.id();
@@ -76,6 +77,43 @@
 			(player) => !(KNOWN_POSITION_CODES as readonly string[]).includes(player.positionCode)
 		)
 	);
+
+	// Keys for the answers, while focus is anywhere among them. Focus is handed
+	// to their wrapper after every move (see RosterGame), so that is where these
+	// are listened for.
+	//
+	// On an introduction, Enter or Space on the wrapper is Next, so moving on
+	// from a new player is one key rather than Tab and then Enter. Not when the
+	// key is held: focus lands back here after each press, and a held key would
+	// otherwise skip through the introductions one after another. On the Next
+	// button itself the button answers the key.
+	//
+	// Otherwise, typing the start of a name moves focus to that answer: see
+	// #lib/type-ahead.
+	const playersById = $derived(new Map(roster.map((player) => [player.id, player])));
+	let typed = '';
+	let typedAt = -Infinity;
+
+	function onanswerskeydown(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+		const wrapper = event.currentTarget;
+		if (introducing && event.target === wrapper && (event.key === 'Enter' || event.key === ' ')) {
+			event.preventDefault();
+			if (!event.repeat) onnext();
+			return;
+		}
+		if (!spellsName(event)) return;
+		const buttons = [...wrapper.querySelectorAll<HTMLButtonElement>('button[data-player]')];
+		if (buttons.length === 0) return;
+		event.preventDefault();
+		typed = event.timeStamp - typedAt < TYPE_AHEAD_PAUSE ? typed + event.key : event.key;
+		typedAt = event.timeStamp;
+		const names = buttons.map((button) => {
+			const player = playersById.get(Number(button.dataset.player));
+			return player ? [player.firstName, player.lastName] : [];
+		});
+		const current = buttons.findIndex((button) => button === document.activeElement);
+		buttons[typeAheadMatch(names, typed, current)]?.focus();
+	}
 </script>
 
 <!-- Everything in the drawer is a little shorter on a phone, where it comes up
@@ -88,6 +126,7 @@
 {#snippet optionButton(player: Player, interaction: string)}
 	<button
 		onclick={() => onguess(player.id)}
+		data-player={player.id}
 		class="w-full rounded-lg border-2 px-3 py-1 text-left text-sm font-semibold transition-all sm:py-2 side:py-2 {interaction}"
 		style="border-color: {primaryColor}; background: {primaryColor}22; color: white;"
 	>
@@ -200,10 +239,15 @@
      nothing sends a keyboard or screen reader user back to the top of the
      page. tabindex -1 keeps the wrapper itself out of the tab order. -->
 {#snippet rosterGroups()}
+	<!-- The keys are the answers' own, picked up here as they bubble from the
+	     buttons inside, and from the wrapper once script has put focus on it:
+	     see onanswerskeydown. -->
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div
 		bind:this={choices}
 		role="group"
 		tabindex="-1"
+		onkeydown={onanswerskeydown}
 		aria-label={i18n.m.game.answerChoices}
 		class="flex flex-col gap-4"
 	>
@@ -287,10 +331,13 @@
 				class="min-h-0 flex-1 overflow-y-auto px-4 pb-4 {game.dealt ? '' : '@container side:pb-8'}"
 				bind:this={layout.optionsBox}
 			>
+				<!-- Keys as on the roster's wrapper above. -->
+				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 				<div
 					bind:this={choices}
 					role="group"
 					tabindex="-1"
+					onkeydown={onanswerskeydown}
 					aria-label={i18n.m.game.answerChoices}
 					class="flex flex-col gap-2 sm:gap-3 side:gap-3"
 				>

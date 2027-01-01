@@ -1,9 +1,11 @@
-import { resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
-import { LEAGUE_IDS } from '../src/lib/leagues';
-import * as schema from '../src/lib/server/db/schema';
+import { LEAGUE_IDS, type LeagueId } from '#lib/leagues.ts';
+import * as schema from '#lib/server/db/schema.ts';
+import { teamListKey } from '#lib/server/db/sync-keys.ts';
 
 /**
  * A deterministic database the e2e suite runs against — no network, no
@@ -12,9 +14,20 @@ import * as schema from '../src/lib/server/db/schema';
  * `#lib/server/db`: this script runs outside Vite, where that module's
  * `$app/env/private` import doesn't resolve.
  */
-export const FIXTURE_PATH = resolve('e2e/fixture.db');
+// Written on every run, so not in a source folder; and not in test-results/,
+// which Playwright empties at the start of a run, after the test server has
+// already opened this file. The folder is made here, on import, because the
+// server is started before anything is seeded and cannot open a file in a
+// folder that does not exist.
+export const FIXTURE_PATH = resolve('node_modules/.cache/e2e/fixture.db');
+mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
 
-export const FIXTURE_TEAM = { league: 'nhl', code: 'TOR' };
+interface FixtureTeam {
+	league: LeagueId;
+	code: string;
+}
+
+export const FIXTURE_TEAM: FixtureTeam = { league: 'nhl', code: 'TOR' };
 
 /** A mix of positions, and one numberless player to exercise the
  *  pre-identified path (see #lib/game.ts's preIdentifiedIds). Exported so
@@ -40,7 +53,7 @@ export const FIXTURE_PLAYERS = [
  * long enough to wrap in an option button — so that FIXTURE_PLAYERS can stay
  * one wearer per number for the specs that look a player up by theirs.
  */
-export const SHORT_TEAM = { league: 'nhl', code: 'MTL' };
+export const SHORT_TEAM: FixtureTeam = { league: 'nhl', code: 'MTL' };
 
 export const SHORT_PLAYERS = [
 	{ id: 101, firstName: 'Juraj', lastName: 'Slafkovský', sweaterNumber: 20, positionCode: 'L' },
@@ -59,7 +72,7 @@ export const SHORT_PLAYERS = [
 
 /** A roster that has arrived without a single sweater number on it, as a
  *  league's can before a season: there is nothing to ask about. */
-export const NUMBERLESS_TEAM = { league: 'nhl', code: 'UTA' };
+export const NUMBERLESS_TEAM: FixtureTeam = { league: 'nhl', code: 'UTA' };
 
 const NUMBERLESS_PLAYERS = [
 	{ id: 201, firstName: 'Camp', lastName: 'Invitee', sweaterNumber: null, positionCode: 'C' },
@@ -146,7 +159,7 @@ export function seedFixture() {
 	db.insert(schema.syncState)
 		.values(
 			LEAGUE_IDS.map((league) => ({
-				key: `teams:${league}`,
+				key: teamListKey(league),
 				syncedAt: now,
 				failedAt: null,
 				failureCount: 0

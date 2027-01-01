@@ -17,7 +17,7 @@ import {
 	shuffle,
 	type GamePlayer,
 	type Level
-} from './game';
+} from './game.ts';
 
 /** Deterministic stand-in for Math.random. */
 function seeded(seed = 1): () => number {
@@ -225,72 +225,44 @@ describe('rosterOrder', () => {
 });
 
 describe('cardOptions', () => {
-	const learn = levelFor('learn');
 	const easy = levelFor('easy');
 	const hard = levelFor('hard');
 	/** A level with its own number of choices, for the cases the real ones
 	 *  don't reach on six players. */
-	const offering = (choices: number, closedBook: boolean): Level => ({
-		key: closedBook ? 'easy' : 'learn',
+	const offering = (choices: number): Level => ({
+		key: 'easy',
 		choices,
 		medal: null,
-		closedBook
+		closedBook: true
 	});
 
 	it('includes the drawn player', () => {
 		for (let seed = 1; seed < 20; seed++) {
-			expect(cardOptions(roster, [], roster[2]!, learn, seeded(seed))).toContain(3);
-			expect(cardOptions(roster, [], roster[2]!, easy, seeded(seed))).toContain(3);
+			expect(cardOptions(roster, roster[2]!, offering(3), seeded(seed))).toContain(3);
+			expect(cardOptions(roster, roster[2]!, easy, seeded(seed))).toContain(3);
 		}
 	});
 
 	it('offers as many options as the level allows', () => {
-		expect(cardOptions(roster, [], roster[0]!, learn, seeded())).toHaveLength(3);
-		expect(cardOptions(roster, [], roster[0]!, easy, seeded())).toHaveLength(5);
+		expect(cardOptions(roster, roster[0]!, offering(3), seeded())).toHaveLength(3);
+		expect(cardOptions(roster, roster[0]!, easy, seeded())).toHaveLength(5);
 	});
 
 	it('never repeats an option', () => {
 		for (let seed = 1; seed < 20; seed++) {
-			const options = cardOptions(roster, [], roster[0]!, easy, seeded(seed));
+			const options = cardOptions(roster, roster[0]!, easy, seeded(seed));
 			expect(new Set(options).size).toBe(options.length);
 		}
 	});
 
-	describe('in the open book', () => {
-		it('never offers an already-identified player', () => {
-			for (let seed = 1; seed < 20; seed++) {
-				const options = cardOptions(roster, [2, 4], roster[0]!, learn, seeded(seed));
-				expect(options).not.toContain(2);
-				expect(options).not.toContain(4);
-			}
-		});
-
-		it('caps the options at the players still to be found', () => {
-			expect([...cardOptions(roster, [1, 2, 3, 4], roster[4]!, learn, seeded())].sort()).toEqual([
-				5, 6
-			]);
-		});
-
-		it('shuffles even when it offers everyone left', () => {
-			const orders = new Set<string>();
-			for (let seed = 1; seed < 20; seed++) {
-				orders.add(
-					cardOptions(roster, [], roster[0]!, offering(Infinity, false), seeded(seed)).join()
-				);
-			}
-			expect(orders.size).toBeGreaterThan(1);
-		});
-	});
-
-	describe('in a closed book', () => {
-		it('goes on offering players who have been found, so the last card is as hard as the first', () => {
-			const found = [2, 3, 4, 5, 6];
-			expect(cardOptions(roster, found, roster[0]!, easy, seeded())).toHaveLength(5);
+	describe('drawing from everyone with a number', () => {
+		it('offers every numbered player in time, so the last card is as hard as the first', () => {
+			expect(cardOptions(roster, roster[0]!, easy, seeded())).toHaveLength(5);
 
 			const random = seeded();
 			const offered = new Set<number>();
 			for (let draw = 0; draw < 40; draw++) {
-				for (const id of cardOptions(roster, found, roster[0]!, offering(3, true), random)) {
+				for (const id of cardOptions(roster, roster[0]!, offering(3), random)) {
 					offered.add(id);
 				}
 			}
@@ -300,19 +272,17 @@ describe('cardOptions', () => {
 		it('never offers a player who has no number to be the answer', () => {
 			const withBlank = [...roster, player(7, null)];
 			for (let seed = 1; seed < 20; seed++) {
-				expect(cardOptions(withBlank, [7], roster[0]!, easy, seeded(seed))).not.toContain(7);
+				expect(cardOptions(withBlank, roster[0]!, easy, seeded(seed))).not.toContain(7);
 			}
-			expect(cardOptions(withBlank, [7], roster[0]!, hard, seeded())).toEqual([1, 2, 3, 4, 5, 6]);
+			expect(cardOptions(withBlank, roster[0]!, hard, seeded())).toEqual([1, 2, 3, 4, 5, 6]);
 		});
 
 		it('lists the whole roster in roster order, the same for every card', () => {
 			for (let seed = 1; seed < 20; seed++) {
-				expect(cardOptions(roster, [1, 5], roster[3]!, hard, seeded(seed))).toEqual([
-					1, 2, 3, 4, 5, 6
-				]);
+				expect(cardOptions(roster, roster[3]!, hard, seeded(seed))).toEqual([1, 2, 3, 4, 5, 6]);
 			}
 			// Any level, once the roster is no bigger than what it offers.
-			expect(cardOptions(roster.slice(0, 4), [], roster[1]!, easy, seeded())).toEqual([1, 2, 3, 4]);
+			expect(cardOptions(roster.slice(0, 4), roster[1]!, easy, seeded())).toEqual([1, 2, 3, 4]);
 		});
 	});
 
@@ -320,17 +290,26 @@ describe('cardOptions', () => {
 		// Players 2 and 3 have their numbers on show from the last guess; 4-6 are
 		// there to be offered instead.
 		for (let seed = 1; seed < 20; seed++) {
-			const options = cardOptions(roster, [], roster[0]!, learn, seeded(seed), [2, 3]);
+			const options = cardOptions(roster, roster[0]!, offering(3), seeded(seed), [2, 3]);
 			expect(options).not.toContain(2);
 			expect(options).not.toContain(3);
 		}
 	});
 
 	it('falls back to an avoided player when nobody else is left to fill the options', () => {
-		// Only players 1 and 2 remain unidentified, so avoiding 2 entirely would
-		// leave the question with just one option.
-		const options = [...cardOptions(roster, [3, 4, 5, 6], roster[0]!, learn, seeded(), [2])].sort();
-		expect(options).toEqual([1, 2]);
+		// Two options from three players, with 2 and 3 both on show: one of them
+		// has to be offered, or the card would have a single answer.
+		for (let seed = 1; seed < 20; seed++) {
+			const options = cardOptions(
+				roster.slice(0, 3),
+				roster[0]!,
+				offering(2),
+				seeded(seed),
+				[2, 3]
+			);
+			expect(options).toHaveLength(2);
+			expect(options).toContain(1);
+		}
 	});
 });
 
@@ -340,7 +319,7 @@ describe('mix-ups and the options', () => {
 	it('offers a preferred player ahead of the rest', () => {
 		const random = seeded();
 		for (let draw = 0; draw < 30; draw++) {
-			const options = cardOptions(big, [], big[0]!, levelFor('easy'), random, [], [17, 18]);
+			const options = cardOptions(big, big[0]!, levelFor('easy'), random, [], [17, 18]);
 			expect(options).toHaveLength(5);
 			expect(options).toContain(17);
 			expect(options).toContain(18);
@@ -350,7 +329,7 @@ describe('mix-ups and the options', () => {
 	it('still leaves a preferred player out while their number is on show', () => {
 		const random = seeded();
 		for (let draw = 0; draw < 30; draw++) {
-			const options = cardOptions(big, [], big[0]!, levelFor('easy'), random, [17], [17]);
+			const options = cardOptions(big, big[0]!, levelFor('easy'), random, [17], [17]);
 			expect(options).not.toContain(17);
 		}
 	});

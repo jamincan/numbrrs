@@ -28,6 +28,12 @@ import {
  *
  * Created per page, like the game's own state, never at module level: a
  * module-level `$state` on the server would be shared between requests.
+ *
+ * Other tabs write to the same storage. Every change is therefore made to what
+ * storage holds at that moment, never to the copy this page read when it
+ * opened, or a tab left open would put back its old records over whatever was
+ * won in the meantime. And a page follows what other tabs write, so a home page
+ * left open shows a medal won in another tab without a reload.
  */
 export class RecordBook {
 	#data = $state<Records>(emptyRecords());
@@ -39,26 +45,55 @@ export class RecordBook {
 	// over them.
 	#readOnly = false;
 
-	load(): void {
-		if (!browser) return;
+	/**
+	 * Read the records, and follow what other tabs write from then on. Returns
+	 * what stops following, for `onMount` to call when the page goes.
+	 */
+	load(): () => void {
+		if (!browser) return () => {};
 		this.season = currentSeason();
-		// Reading is wrapped because localStorage throws rather than degrading
-		// when storage is unavailable. Someone whose browser can't keep a record
-		// can still play; they just start from nothing each visit.
+		this.#data = this.#read() ?? emptyRecords();
+		this.loaded = true;
+
+		// Fired in every other tab of this site when one writes; never in the tab
+		// that wrote. A null key means storage was cleared as a whole.
+		const follow = (event: StorageEvent) => {
+			if (event.key !== RECORDS_KEY && event.key !== null) return;
+			const stored = this.#read();
+			if (stored) this.#data = stored;
+		};
+		window.addEventListener('storage', follow);
+		return () => window.removeEventListener('storage', follow);
+	}
+
+	/**
+	 * What storage holds right now, from whichever tab wrote it last, or
+	 * undefined if it can't be read. Records from a newer build read as empty
+	 * and make this page read-only (see `#readOnly`).
+	 *
+	 * Wrapped because localStorage throws rather than degrading when storage is
+	 * unavailable. Someone whose browser can't keep a record can still play;
+	 * they just start from nothing each visit.
+	 */
+	#read(): Records | undefined {
 		try {
 			const parsed = parseRecords(localStorage.getItem(RECORDS_KEY));
 			this.#readOnly = parsed === null;
-			this.#data = parsed ?? emptyRecords();
+			return parsed ?? emptyRecords();
 		} catch {
-			this.#data = emptyRecords();
+			return undefined;
 		}
-		this.loaded = true;
 	}
 
-	#write(next: Records): void {
-		if (next === this.#data) return;
+	/** Make a change to the records as they stand now, and keep it. */
+	#update(change: (records: Records) => Records): void {
+		const stored = browser ? this.#read() : undefined;
+		// Read-only, or storage unreadable: the change lives in memory for this
+		// visit, on top of whatever this page has already gathered.
+		const current = stored && !this.#readOnly ? stored : this.#data;
+		const next = change(current);
 		this.#data = next;
-		if (!browser || this.#readOnly) return;
+		if (!browser || this.#readOnly || next === current) return;
 		try {
 			localStorage.setItem(RECORDS_KEY, JSON.stringify(next));
 		} catch {
@@ -69,13 +104,13 @@ export class RecordBook {
 	/** A roster played to the end. */
 	runFinished(teamId: string, run: FinishedRun): void {
 		if (!this.loaded) return;
-		this.#write(recordRun(this.#data, teamId, this.season, run));
+		this.#update((records) => recordRun(records, teamId, this.season, run));
 	}
 
 	/** A player named correctly. */
 	learned(teamId: string, playerId: number, sweaterNumber: number): void {
 		if (!this.loaded) return;
-		this.#write(recordKnown(this.#data, teamId, playerId, sweaterNumber));
+		this.#update((records) => recordKnown(records, teamId, playerId, sweaterNumber));
 	}
 
 	medal(teamId: string): Medal | null {

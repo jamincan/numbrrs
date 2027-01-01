@@ -1,39 +1,31 @@
 import { test, expect, type Page } from '@playwright/test';
-import { FIXTURE_TEAM, NUMBERLESS_TEAM, SHORT_PLAYERS, SHORT_TEAM } from './seed';
-
-/** The progress bar, when what it says starts with this: the count of players
- *  left, which is said and not shown. */
-const progressSays = (page: Page, text: string) =>
-	page.locator(`[role="progressbar"][aria-valuetext^="${text}"]`);
+import type { Records } from '#lib/records.ts';
+import { FIXTURE_TEAM, NUMBERLESS_TEAM, SHORT_PLAYERS, SHORT_TEAM } from './seed.ts';
+import {
+	chooseLevel,
+	drawnCard,
+	expectTapTarget,
+	fullName,
+	gamePath,
+	progressSays,
+	endSummary,
+	expectEndHeading
+} from './helpers.ts';
 
 // Medals and best scores: earned on a team's page, kept in the browser's local
 // storage, and shown on the home page. The short roster is used throughout so
 // a whole game is six cards.
 
-const GAME_PATH = `/game/${SHORT_TEAM.league}/${SHORT_TEAM.code}`;
+const GAME_PATH = gamePath(SHORT_TEAM);
 const TEAM_ID = `${SHORT_TEAM.league}:${SHORT_TEAM.code}`;
 const TEAM_NAME = 'Montréal Canadiens';
 const RECORDS = 'numbrrs_records';
-const NUMBER_PATTERN = /^#\d+$/;
 
 /** The season a record made now belongs to: it turns over on September 1. The
  *  browser and this process share a clock and a time zone. */
 function season(): number {
 	const now = new Date();
 	return now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
-}
-
-function fullName(player: { firstName: string; lastName: string }): string {
-	return `${player.firstName} ${player.lastName}`;
-}
-
-function drawnCard(page: Page) {
-	return page.locator('.card-slot').first().getByText(NUMBER_PATTERN).first();
-}
-
-async function chooseLevel(page: Page, level: string) {
-	await page.getByRole('button', { name: 'Level' }).click();
-	await page.getByRole('menuitemradio', { name: level }).click();
 }
 
 /** Answer the card that's up: rightly, or with someone who wears another number. */
@@ -67,8 +59,11 @@ async function play(page: Page, level: string, { miss = false } = {}) {
 	}
 }
 
-function stored(page: Page) {
-	return page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null'), RECORDS);
+function stored(page: Page): Promise<Records> {
+	return page.evaluate(
+		(key) => JSON.parse(localStorage.getItem(key) ?? 'null') as Records,
+		RECORDS
+	);
 }
 
 /** Put records in this browser's storage, as an earlier visit would have. */
@@ -101,7 +96,7 @@ test('a perfect run earns the level’s medal, and the home page shows it on the
 }) => {
 	await play(page, 'Easy');
 
-	const summary = page.getByRole('group', { name: 'Congratulations!' });
+	const summary = endSummary(page);
 	await expect(summary).toContainText('First try: 6 / 6');
 	await expect(summary).toContainText('Perfect run: bronze medal');
 	await expect(page.getByText('Best this season at Easy: 6 / 6')).toBeVisible();
@@ -111,10 +106,10 @@ test('a perfect run earns the level’s medal, and the home page shows it on the
 	).toBeVisible();
 
 	const team = (await stored(page)).teams[TEAM_ID];
-	expect(team.seasons[season()]).toEqual({ medal: 'bronze', best: { easy: [6, 6] } });
-	expect(team.completed).toBe(true);
+	expect(team?.seasons[season()]).toEqual({ medal: 'bronze', best: { easy: [6, 6] } });
+	expect(team?.completed).toBe(true);
 	// Every player on the roster has now been named correctly.
-	expect(team.known).toHaveLength(SHORT_PLAYERS.length);
+	expect(team?.known).toHaveLength(SHORT_PLAYERS.length);
 
 	await page.goto('/');
 	await expect(tile(page)).toHaveAccessibleName(`bronze medal ${TEAM_NAME}`);
@@ -125,9 +120,7 @@ test('a perfect run earns the level’s medal, and the home page shows it on the
 
 test('gold for a team is counted on its league’s tab', async ({ page }) => {
 	await play(page, 'Hard');
-	await expect(page.getByRole('group', { name: 'Congratulations!' })).toContainText(
-		'Perfect run: gold medal'
-	);
+	await expect(endSummary(page)).toContainText('Perfect run: gold medal');
 
 	await page.goto('/');
 	await expect(tile(page)).toHaveAccessibleName(`gold medal ${TEAM_NAME}`);
@@ -145,12 +138,13 @@ test('a run with a miss earns no medal but keeps its score, and never costs a me
 	).toBeVisible();
 
 	await play(page, 'Hard', { miss: true });
-	const summary = page.getByRole('group', { name: 'Congratulations!' });
+	const summary = endSummary(page);
 	await expect(summary).toContainText('First try: 5 / 6');
+	await expectEndHeading(page, false);
 	await expect(summary).not.toContainText('medal');
 	await expect(page.getByText('Best this season at Hard: 5 / 6')).toBeVisible();
 
-	expect((await stored(page)).teams[TEAM_ID].seasons[season()]).toEqual({
+	expect((await stored(page)).teams[TEAM_ID]?.seasons[season()]).toEqual({
 		medal: 'silver',
 		best: { medium: [6, 6], hard: [5, 6] }
 	});
@@ -165,9 +159,7 @@ test('a finished game that is reloaded shows its record without earning it again
 	const before = JSON.stringify(await stored(page));
 
 	await page.reload();
-	await expect(page.getByRole('group', { name: 'Congratulations!' })).toContainText(
-		'Perfect run: bronze medal'
-	);
+	await expect(endSummary(page)).toContainText('Perfect run: bronze medal');
 	await expect(page.getByText('Best this season at Easy: 6 / 6')).toBeVisible();
 	expect(JSON.stringify(await stored(page))).toBe(before);
 });
@@ -294,6 +286,7 @@ test.describe('players new to a roster', () => {
 		await page.goto(GAME_PATH);
 		await expect(drawnCard(page)).toBeVisible();
 		const learnNew = page.getByRole('button', { name: 'Learn 1 new' });
+		await expectTapTarget(learnNew);
 		await learnNew.click();
 
 		// A round of Learn about that one player: dealt face up, with the rest of
@@ -316,14 +309,12 @@ test.describe('players new to a roster', () => {
 		}
 
 		// Scored out of the one player it was about, and not as a run at the roster.
-		await expect(page.getByRole('group', { name: 'Congratulations!' })).toContainText(
-			'First try: 1 / 1'
-		);
+		await expect(endSummary(page)).toContainText('First try: 1 / 1');
 		await expect(page.getByText(/Best this season/)).toHaveCount(0);
 		await expect(learnNew).toHaveCount(0);
 		const team = (await stored(page)).teams[TEAM_ID];
-		expect(team.known).toContain(pair(newcomer));
-		expect(team.seasons[season()]).toEqual({ medal: 'gold', best: { hard: [5, 5] } });
+		expect(team?.known).toContain(pair(newcomer));
+		expect(team?.seasons[season()]).toEqual({ medal: 'gold', best: { hard: [5, 5] } });
 
 		await page.goto('/');
 		await expect(tile(page)).toHaveAccessibleName(`gold medal ${TEAM_NAME}`);
@@ -439,6 +430,12 @@ test.describe('league trophies', () => {
 		await cup.hover();
 		await expect(tip).toBeVisible();
 		await expect(tip).toHaveText(/^Stanley Cup: gold for every NHL team/);
+
+		// And on focus, which is what the keyboard and a tap give it.
+		await page.mouse.move(0, 0);
+		await expect(tip).toBeHidden();
+		await page.locator('[data-trophies] button').first().focus();
+		await expect(tip).toBeVisible();
 	});
 
 	test('takes gold on every team in the league', async ({ page }) => {
@@ -524,7 +521,9 @@ test.describe('the level hint on a first visit', () => {
 		expect(Math.abs(bubble!.x + bubble!.width - (button!.x + button!.width))).toBeLessThan(2);
 		expect(bubble!.x).toBeGreaterThanOrEqual(0);
 
-		await hint(page).getByRole('button', { name: 'Dismiss' }).click();
+		const dismiss = hint(page).getByRole('button', { name: 'Dismiss' });
+		await expectTapTarget(dismiss);
+		await dismiss.click();
 		await expect(hint(page)).toHaveCount(0);
 		await expect(levelButton(page)).toHaveAccessibleDescription('');
 
@@ -610,5 +609,167 @@ test.describe('the level hint on a first visit', () => {
 		const box = await hint(page).boundingBox();
 		expect(box!.x).toBeGreaterThanOrEqual(0);
 		expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+	});
+});
+
+test.describe('playing for a medal', () => {
+	const stake = (page: Page) => page.locator('[data-stake]');
+
+	test('shows the medal at stake and the level while a run is perfect, and Restart after a miss', async ({
+		page
+	}) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Medium');
+
+		await expect(stake(page)).toHaveText('Medium');
+		await expect(stake(page).locator('svg[data-medal="silver"]')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Restart' })).toHaveCount(0);
+
+		await answer(page, false);
+		await expect(stake(page)).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Restart' })).toBeVisible();
+	});
+
+	test('shows no stake in Learn, which has no medal', async ({ page }) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Learn');
+
+		await expect(stake(page)).toHaveCount(0);
+	});
+
+	test('a perfect run offers the next level’s medal', async ({ page }) => {
+		await play(page, 'Easy');
+		const tryMedium = page.getByRole('button', { name: 'Try Medium silver medal' });
+		await expect(tryMedium).toBeVisible();
+
+		await tryMedium.click();
+		await expect(drawnCard(page)).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Level: Medium' })).toBeVisible();
+	});
+
+	test('skips a medal already held, and offers nothing once gold is', async ({ page }) => {
+		await seed(page, season(), 'silver');
+		await play(page, 'Easy');
+		await expect(page.getByRole('button', { name: 'Try Hard gold medal' })).toBeVisible();
+
+		await seed(page, season(), 'gold');
+		await play(page, 'Easy');
+		await expect(page.getByRole('button', { name: /^Try / })).toHaveCount(0);
+	});
+
+	test('a run with a miss offers no next level', async ({ page }) => {
+		await play(page, 'Easy', { miss: true });
+
+		await expect(page.getByRole('button', { name: /^Try / })).toHaveCount(0);
+	});
+});
+
+test.describe('sharing a result', () => {
+	test.beforeEach(async ({ page }) => {
+		await page.addInitScript(() => {
+			const shared: string[] = [];
+			Object.assign(window, { shared });
+			Object.defineProperty(navigator, 'clipboard', {
+				value: { writeText: async (text: string) => void shared.push(text) }
+			});
+		});
+	});
+
+	const sharedText = (page: Page) =>
+		page.evaluate(() => (window as unknown as { shared: string[] }).shared);
+
+	test('copies the team, the level, the medal, the score, each number and the link', async ({
+		page
+	}) => {
+		await play(page, 'Easy');
+		await page.getByRole('button', { name: 'Share result' }).click();
+		await expect(page.getByText('Copied')).toBeVisible();
+
+		const [text] = await sharedText(page);
+		const numbers = SHORT_PLAYERS.flatMap((p) =>
+			p.sweaterNumber === null ? [] : [p.sweaterNumber]
+		)
+			.sort((a, b) => a - b)
+			.map((n) => `🟩 ${n}`)
+			.join(' ');
+		expect(text).toBe(
+			[`Numbrrs · ${TEAM_NAME} · Easy 🥉`, '6/6', numbers, `https://numbrrs.app${GAME_PATH}`].join(
+				'\n'
+			)
+		);
+	});
+
+	test('marks a miss, and leaves out a medal that was not earned', async ({ page }) => {
+		await play(page, 'Medium', { miss: true });
+		await page.getByRole('button', { name: 'Share result' }).click();
+
+		const [text] = await sharedText(page);
+		const lines = text!.split('\n');
+		expect(lines[0]).toBe(`Numbrrs · ${TEAM_NAME} · Medium`);
+		expect(lines[1]).toBe('5/6');
+		expect(lines[2]!.match(/🟥/g)).toHaveLength(1);
+	});
+});
+
+test.describe('a change of level that would start over', () => {
+	const dialog = (page: Page) => page.getByRole('dialog', { name: 'Start over at Learn?' });
+
+	test('asks first, and keeps the run when told to', async ({ page }) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Easy');
+		await answer(page, true);
+		const progress = await page.getByRole('progressbar').getAttribute('aria-valuetext');
+
+		await chooseLevel(page, 'Learn');
+		await expect(dialog(page)).toBeVisible();
+		await expect(dialog(page)).toContainText('You’ll lose this run’s progress.');
+		await dialog(page).getByRole('button', { name: 'Keep playing' }).click();
+
+		await expect(dialog(page)).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Level: Easy' })).toBeFocused();
+		await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuetext', progress!);
+	});
+
+	test('takes Escape as no', async ({ page }) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Easy');
+		await answer(page, true);
+
+		await chooseLevel(page, 'Learn');
+		await expect(dialog(page)).toBeVisible();
+		await page.keyboard.press('Escape');
+
+		await expect(dialog(page)).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Level: Easy' })).toBeVisible();
+	});
+
+	test('starts over at the new level when told to', async ({ page }) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Easy');
+		await answer(page, true);
+
+		await chooseLevel(page, 'Learn');
+		await dialog(page).getByRole('button', { name: 'Start over' }).click();
+
+		await expect(page.getByRole('button', { name: 'Level: Learn' })).toBeVisible();
+		await expect(progressSays(page, '6 to learn')).toBeVisible();
+	});
+
+	test('does not ask before the first guess, or between quiz levels', async ({ page }) => {
+		await page.goto(GAME_PATH);
+		await expect(drawnCard(page)).toBeVisible();
+		await chooseLevel(page, 'Learn');
+		await expect(page.getByRole('button', { name: 'Level: Learn' })).toBeVisible();
+		await chooseLevel(page, 'Easy');
+		await answer(page, true);
+		await chooseLevel(page, 'Hard');
+
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Level: Hard' })).toBeVisible();
 	});
 });

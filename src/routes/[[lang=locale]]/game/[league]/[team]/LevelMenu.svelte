@@ -13,7 +13,7 @@
 		onselect: (value: LevelKey) => void;
 		/** Words for someone who has not played before, shown under the button
 		 *  until they are sent away. */
-		hint?: string;
+		hint?: string | undefined;
 		/** The hint has been read, or the menu found without it. */
 		onhintdismiss?: () => void;
 	};
@@ -114,7 +114,7 @@
 
 <!-- Close on any click outside the menu. -->
 <svelte:window
-	onclick={(e) => {
+	onclick={(e: MouseEvent) => {
 		if (open && root && !root.contains(e.target as Node)) open = false;
 	}}
 />
@@ -203,7 +203,7 @@
 			<button
 				onclick={() => onhintdismiss?.()}
 				aria-label={i18n.m.game.levelHintDismiss}
-				class="relative shrink-0 rounded-md p-1 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
+				class="relative shrink-0 rounded-md p-[5px] text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
 			>
 				<!-- Lucide "x" -->
 				<svg
